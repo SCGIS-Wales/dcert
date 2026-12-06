@@ -1177,16 +1177,33 @@ jobs:
             Write-Host "::error::dcert --version reports an OPENSSLDIR under RUNNER_TEMP ($runnerTemp)"
             exit 1
           }
+          # OpenSSL keeps its configure flags (including the -DOPENSSLDIR,
+          # -DENGINESDIR and -DMODULESDIR defines) as informational text
+          # behind "compiler: ", reported by OpenSSL_version(OPENSSL_CFLAGS)
+          # and never used as a path. Any other occurrence fails.
+          $failed = $false
           foreach ($exe in "dist-bin/dcert.exe", "dist-bin/dcert-mcp.exe") {
             $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $exe))
-            $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
-            $wide = [System.Text.Encoding]::Unicode.GetString($bytes)
-            if ($ascii.Contains($runnerTemp) -or $wide.Contains($runnerTemp)) {
-              Write-Host "::error::$exe contains the build path $runnerTemp"
-              exit 1
+            foreach ($enc in [System.Text.Encoding]::ASCII, [System.Text.Encoding]::Unicode) {
+              $text = $enc.GetString($bytes)
+              $at = $text.IndexOf($runnerTemp)
+              while ($at -ge 0) {
+                $start = $text.LastIndexOf([char]0, $at) + 1
+                $string = $text.Substring($start, [Math]::Min(400, $text.Length - $start))
+                $end = $string.IndexOf([char]0)
+                if ($end -ge 0) { $string = $string.Substring(0, $end) }
+                if ($string.StartsWith("compiler: ")) {
+                  Write-Host "allowed (OpenSSL compiler flags text) in ${exe}: $($string.Substring(0, [Math]::Min(120, $string.Length)))..."
+                } else {
+                  Write-Host "::error::$exe contains the build path $runnerTemp in: $string"
+                  $failed = $true
+                }
+                $at = $text.IndexOf($runnerTemp, $start + [Math]::Max(1, $string.Length))
+              }
             }
           }
-          Write-Host "No RUNNER_TEMP path in the Windows binaries"
+          if ($failed) { exit 1 }
+          Write-Host "No RUNNER_TEMP path the Windows binaries can use"
 
       - name: Package artifact
         shell: pwsh
