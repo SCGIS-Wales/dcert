@@ -10,6 +10,8 @@ nothing (documentation, plans) do not cut a release and wait under
 
 ## Unreleased
 
+## 4.0.15 (2026-12-06)
+
 ### Added
 
 - Handshake failures say what the server did: closed or reset the connection before
