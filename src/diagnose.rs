@@ -90,6 +90,9 @@ pub enum Platform {
     /// Amazon API Gateway (x-amzn-RequestId, x-amz-apigw-id, x-amzn-ErrorType,
     /// *.execute-api.*.amazonaws.com).
     AwsApiGateway,
+    /// An AWS Network Load Balancer (*.elb.<region>.amazonaws.com). A TCP
+    /// listener passes the handshake through to its targets.
+    AwsNlb,
     /// Any AWS service: implied by the two above, or an Amazon issued (ACM)
     /// certificate or an amazonaws.com host. Weak on its own: an ACM
     /// certificate can front CloudFront, an ALB, API Gateway and more.
@@ -109,6 +112,7 @@ impl Platform {
         match self {
             Platform::AwsCloudfront => "Amazon CloudFront",
             Platform::AwsApiGateway => "Amazon API Gateway",
+            Platform::AwsNlb => "AWS Network Load Balancer",
             Platform::Aws => "AWS",
             Platform::Apigee => "Apigee",
             Platform::Envoy => "Envoy / Istio",
@@ -209,6 +213,16 @@ pub enum SignalKind {
     VerificationDisabled,
     /// The OpenSSL verify result text matches `pattern`.
     VerifyResult { pattern: String },
+    /// The failed handshake was classified as one of `any_of`:
+    /// `closed_before_server_hello`, `reset_before_server_hello`,
+    /// `no_server_response`, `alert_received`, `not_tls`,
+    /// `closed_mid_handshake`.
+    HandshakeOutcome { any_of: Vec<String> },
+    /// The server sent at most `max` bytes during the failed handshake.
+    ServerBytes { max: usize },
+    /// Whether `--resolve` or `--connect-to` redirected this target (which
+    /// also bypasses any forward proxy).
+    ConnectOverride { value: bool },
 }
 
 /// A weighted, optionally required, optionally negated signal.
@@ -401,6 +415,18 @@ pub struct ProbeContext<'a> {
     pub proxy: Option<&'a ProxyConfig>,
     pub client_cert_supplied: bool,
     pub sni_overridden: bool,
+    /// The `--resolve` and `--connect-to` table; a target it matches is
+    /// dialled directly, never through the proxy.
+    pub overrides: Option<&'a crate::connect::ConnectOverrides>,
+}
+
+/// What a failed handshake looked like on the wire.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HandshakeEvidence {
+    /// The classification name (see [`crate::handshake::HandshakeFailure::name`]).
+    pub outcome: String,
+    pub server_bytes: usize,
+    pub client_hello_sent: bool,
 }
 
 /// Everything the engine can test. Built from a successful probe or from
@@ -429,18 +455,28 @@ pub struct Evidence {
     /// Subjects, issuers and the trust anchor name, for vendor matching.
     pub chain_names: Vec<String>,
     pub root_class: Option<RootClass>,
+    /// `--resolve` or `--connect-to` redirected this target.
+    pub connect_override: bool,
+    /// Set when the handshake failed and was classified.
+    pub handshake: Option<HandshakeEvidence>,
 }
 
 impl Evidence {
     fn base(target: &str, ctx: &ProbeContext<'_>) -> Self {
         let host = target_host(target);
-        let proxy_configured = ctx
-            .proxy
-            .map(|p| p.get_proxy_url("https").is_some() && !p.should_bypass(&host))
-            .unwrap_or(false);
+        let connect_override = ctx
+            .overrides
+            .is_some_and(|o| o.lookup(&host, target_port(target)).is_some());
+        // An overridden target is dialled directly, so no proxy applies.
+        let proxy_configured = !connect_override
+            && ctx
+                .proxy
+                .map(|p| p.get_proxy_url("https").is_some() && !p.should_bypass(&host))
+                .unwrap_or(false);
         Self {
             target_host: host,
             proxy_configured,
+            connect_override,
             https_proxy_missing_http_set: https_proxy_missing_http_set(),
             client_cert_supplied: ctx.client_cert_supplied,
             sni_overridden: ctx.sni_overridden,
@@ -486,6 +522,15 @@ impl Evidence {
     pub fn from_error(target: &str, ctx: &ProbeContext<'_>, err: &anyhow::Error) -> Self {
         let mut ev = Self::base(target, ctx);
         ev.error = Some(format!("{err:#}"));
+        if let Some(h) = err.downcast_ref::<crate::handshake::HandshakeFailureError>() {
+            // The message plus OpenSSL's text, which the entries match.
+            ev.error = Some(h.evidence_text());
+            ev.handshake = Some(HandshakeEvidence {
+                outcome: h.class.name().to_string(),
+                server_bytes: h.tls.bytes_received,
+                client_hello_sent: h.tls.client_hello_sent,
+            });
+        }
         if let Some(p) = err.downcast_ref::<ProxyConnectFailed>() {
             ev.proxy_status = Some(p.status);
             ev.proxy_headers = p.headers.clone();
@@ -545,9 +590,19 @@ impl Evidence {
         {
             add_hint(&mut hints, Platform::AwsApiGateway, r);
         }
+        // NLB DNS names are <name>-<id>.elb.<region>.amazonaws.com; ALB and
+        // classic names end in .elb.amazonaws.com, which this does not match.
+        if let Some(r) = host_matches(r"(?i)\.elb\.[a-z0-9-]+\.amazonaws\.com$") {
+            add_hint(&mut hints, Platform::AwsNlb, r);
+        }
         if let Some(r) = hints
             .iter()
-            .find(|h| matches!(h.platform, Platform::AwsCloudfront | Platform::AwsApiGateway))
+            .find(|h| {
+                matches!(
+                    h.platform,
+                    Platform::AwsCloudfront | Platform::AwsApiGateway | Platform::AwsNlb
+                )
+            })
             .map(|h| h.reason.clone())
             .or_else(|| host_matches(r"(?i)\.amazonaws\.com$"))
             .or_else(|| chain_matches(r"(?i)\bO=Amazon\b|\bAmazon (RSA|ECDSA) |\bAmazon Root CA\b"))
@@ -608,6 +663,17 @@ impl Evidence {
 
 /// Extract the host from a target string (`https://host:port/path`, bare
 /// `host:port`, or a file path which yields an empty host).
+/// The port of a probe target: the URL's port (or its scheme default), the
+/// `host:port` suffix, or 443.
+pub fn target_port(target: &str) -> u16 {
+    if let Ok(url) = url::Url::parse(target)
+        && url.host_str().is_some()
+    {
+        return url.port_or_known_default().unwrap_or(443);
+    }
+    target.rsplit_once(':').and_then(|(_, p)| p.parse().ok()).unwrap_or(443)
+}
+
 pub fn target_host(target: &str) -> String {
     if let Ok(url) = url::Url::parse(target)
         && let Some(h) = url.host_str()
@@ -934,6 +1000,29 @@ fn evaluate(kind: &SignalKind, ev: &Evidence, platforms: &[PlatformHint]) -> (bo
                 hit.then(|| format!("verify result: {}", ev.verify_result.as_deref().unwrap_or(""))),
             )
         }
+        SignalKind::HandshakeOutcome { any_of } => match &ev.handshake {
+            Some(h) if any_of.iter().any(|o| o == &h.outcome) => {
+                (true, Some(format!("handshake outcome: {}", h.outcome)))
+            }
+            _ => (false, None),
+        },
+        SignalKind::ServerBytes { max } => match &ev.handshake {
+            Some(h) if h.server_bytes <= *max => (
+                true,
+                Some(format!("the server sent {} bytes during the handshake", h.server_bytes)),
+            ),
+            _ => (false, None),
+        },
+        SignalKind::ConnectOverride { value } => (
+            ev.connect_override == *value,
+            (ev.connect_override == *value).then(|| {
+                if *value {
+                    "--resolve or --connect-to redirected the connection (no proxy applies)".to_string()
+                } else {
+                    "the target was dialled as named".to_string()
+                }
+            }),
+        ),
     }
 }
 
@@ -985,6 +1074,115 @@ mod tests {
 
     fn kb() -> KnowledgeBase {
         KnowledgeBase::builtin().expect("built in kb parses")
+    }
+
+    fn handshake_ev(host: &str, outcome: &str, server_bytes: usize) -> Evidence {
+        Evidence {
+            target_host: host.to_string(),
+            handshake: Some(HandshakeEvidence {
+                outcome: outcome.to_string(),
+                server_bytes,
+                client_hello_sent: true,
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn ids(ev: &Evidence) -> Vec<String> {
+        diagnose(&kb(), ev).findings.into_iter().map(|d| d.id).collect()
+    }
+
+    #[test]
+    fn target_port_reads_the_url_or_defaults() {
+        assert_eq!(target_port("https://a.example:8443/x"), 8443);
+        assert_eq!(target_port("https://a.example"), 443);
+        assert_eq!(target_port("a.example:9000"), 9000);
+        assert_eq!(target_port("a.example"), 443);
+    }
+
+    #[test]
+    fn connect_override_clears_the_proxy_and_is_a_signal() {
+        let proxy = ProxyConfig {
+            https_proxy: Some("http://proxy.example:3128".to_string()),
+            ..Default::default()
+        };
+        let resolve = crate::connect::parse_resolve("api.example.test:443:127.0.0.1").expect("valid --resolve");
+        let overrides = crate::connect::ConnectOverrides::new(&[resolve], &[]);
+        let ctx = ProbeContext {
+            proxy: Some(&proxy),
+            client_cert_supplied: false,
+            sni_overridden: false,
+            overrides: Some(&overrides),
+        };
+        let ev = Evidence::base("https://api.example.test", &ctx);
+        assert!(ev.connect_override);
+        assert!(!ev.proxy_configured, "an overridden target never uses the proxy");
+        let other = Evidence::base("https://other.example.test", &ctx);
+        assert!(!other.connect_override);
+        assert!(other.proxy_configured);
+    }
+
+    #[test]
+    fn plain_http_behind_resolve_does_not_blame_a_proxy() {
+        let mut ev = handshake_ev("api.example.test", "not_tls", 5);
+        ev.connect_override = true;
+        ev.error = Some("TLS handshake failed: the server answered in plain text (raw: wrong version number)".into());
+        let found = ids(&ev);
+        assert_eq!(
+            found.first().map(String::as_str),
+            Some("tls.handshake.plaintext-backend"),
+            "{found:?}"
+        );
+        assert!(!found.iter().any(|i| i.starts_with("proxy.")), "{found:?}");
+    }
+
+    #[test]
+    fn nlb_hosts_get_the_nlb_entries_and_others_do_not() {
+        let nlb = "my-nlb-0123456789abcdef.elb.eu-west-2.amazonaws.com";
+        let hints: Vec<_> = handshake_ev(nlb, "closed_before_server_hello", 0)
+            .platforms()
+            .into_iter()
+            .map(|h| h.platform)
+            .collect();
+        assert_eq!(hints, vec![Platform::AwsNlb, Platform::Aws]);
+        let found = ids(&handshake_ev(nlb, "closed_before_server_hello", 0));
+        assert!(
+            found
+                .iter()
+                .any(|i| i == "tls.handshake.closed-before-server-hello.aws-nlb"),
+            "{found:?}"
+        );
+        let found = ids(&handshake_ev(nlb, "reset_before_server_hello", 0));
+        assert!(
+            found
+                .iter()
+                .any(|i| i == "tls.handshake.reset-before-server-hello.aws-nlb"),
+            "{found:?}"
+        );
+        // An ALB name has no region label before amazonaws.com.
+        let alb = handshake_ev("my-alb-1.eu-west-2.elb.amazonaws.com", "closed_before_server_hello", 0);
+        assert!(!alb.platforms().iter().any(|h| h.platform == Platform::AwsNlb));
+        for outcome in [
+            "closed_before_server_hello",
+            "reset_before_server_hello",
+            "no_server_response",
+        ] {
+            let report = diagnose(&kb(), &handshake_ev("api.example.com", outcome, 0));
+            assert!(!report.findings.is_empty(), "{outcome}");
+            for d in report.findings {
+                assert!(!mentions_aws(&d), "{outcome} produced AWS entry {}", d.id);
+            }
+        }
+    }
+
+    #[test]
+    fn server_bytes_limits_the_closed_entry() {
+        // The closed entry needs a silent server; TLS bytes mean something else.
+        let found = ids(&handshake_ev("api.example.com", "closed_before_server_hello", 7));
+        assert!(
+            !found.iter().any(|i| i == "tls.handshake.closed-before-server-hello"),
+            "{found:?}"
+        );
     }
 
     fn primary(ev: &Evidence) -> Diagnosis {

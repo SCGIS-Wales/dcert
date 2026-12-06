@@ -8,8 +8,8 @@
 # a newer one; `scripts/ci/openssl_upstream.py update` then raises these floors
 # and the Windows pin below in one step.
 floors:
-  "3.5": "3.5.9"
-  "4.0": "4.0.3"
+  "3.5": "3.5.10"
+  "4.0": "4.0.4"
 
 # Floors that take effect on a date, for a release OpenSSL has announced with a
 # date. Leave empty otherwise: a guessed date fails every build if the release
@@ -28,14 +28,24 @@ distro_managed:
 # the .sha256 file published with the release; the floor check fails the
 # Windows build if the pin falls behind.
 windows_source:
-  version: "3.5.9"
-  sha256: "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a"
+  version: "3.5.10"
+  sha256: "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
   url: "https://github.com/openssl/openssl/releases/download/openssl-{version}/openssl-{version}.tar.gz"
 
 # A branch newer than every branch in `floors` passes (for example 4.1).
 # Any other branch fails unless an exception covers it. An exception needs an
 # owner, a reason and an `expires` date no more than 30 days ahead; the check
-# fails once the date has passed. There is none today: every artefact links a
-# supported branch (Windows 3.5 built from source, macOS Homebrew 3.5, Linux
-# the distribution's libssl).
-exceptions: []
+# fails once the date has passed. Every shipped artefact links a supported
+# branch (Windows 3.5 built from source, macOS Homebrew, Linux the
+# distribution's libssl). The one exception is the opt-in `vendored` Cargo
+# feature, which builds no release artefact.
+exceptions:
+  # OpenSSL 3.6 left support (it is absent from the release strategy page,
+  # read 2026-12-06, and from the 1 December 2026 releases). openssl-src ships
+  # 4.0 as 400.x, but openssl-sys 0.9.118 still requires openssl-src ^300, so
+  # the vendored feature cannot move until openssl-sys does. Renew or remove
+  # by the date below.
+  - branch: "3.6"
+    owner: api-py
+    reason: "vendored feature only: openssl-sys 0.9.118 requires openssl-src ^300, whose newest is 3.6.3"
+    expires: 2027-01-05

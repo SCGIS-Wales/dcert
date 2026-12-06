@@ -39,8 +39,53 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  # Pull requests that change only documentation (scripts/release_paths.yaml,
+  # the same list that skips a release) skip the build and test jobs below,
+  # so a README or docs/ fix can merge in minutes. Pushes always run them:
+  # auto-tag needs their results.
+  changes:
+    name: Changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Classify the change
+        id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          pip install --quiet pyyaml click
+          # release_paths.py writes release=true|false; anything it cannot
+          # classify counts as code.
+          if python scripts/ci/release_paths.py --before "$BASE" --after "$HEAD" --title "" | grep -q '^release=false'; then
+            echo "Documentation only: skipping the build and test jobs."
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          fi
+
   test:
     name: Test
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -98,6 +143,8 @@ jobs:
   # `cargo +1.91` explicitly.
   msrv:
     name: MSRV (Rust 1.91)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -135,6 +182,8 @@ jobs:
   # this pairing must name the group; the job is required.
   pq-shipped-binary:
     name: Shipped binary on OpenSSL 3.5 (debian trixie)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
@@ -181,6 +230,8 @@ jobs:
   # happen to have a new enough libssl.
   test-post-quantum:
     name: Test (vendored OpenSSL, post quantum)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -389,6 +440,8 @@ jobs:
   # installed explicitly.
   python-mcp:
     name: dcert-mcp lint and test (${{ matrix.python-version }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -428,6 +481,8 @@ jobs:
 
   wheel-builder-test:
     name: Wheel builder test
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -529,6 +584,8 @@ jobs:
   # reported (with a copy in the log) but does not block unrelated changes.
   cipher-table:
     name: Cipher table
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -559,6 +616,8 @@ jobs:
   # (with the live snapshot in the log) but does not block unrelated changes.
   tls-policy-catalogue:
     name: TLS policy catalogue
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -588,6 +647,8 @@ jobs:
   # against the real dcert-mcp binary
   integration-test:
     name: Integration test
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -1099,6 +1160,55 @@ jobs:
         run: |
           pip install click pyyaml
           python scripts/check_openssl_floor.py dist-bin/dcert.exe
+
+      # The OpenSSL build path lives under RUNNER_TEMP. Built with
+      # OSSL_WINCTX, the library takes OPENSSLDIR from the registry instead,
+      # so neither the reported directory nor any string in the binaries may
+      # name the runner's temporary folder (a planted openssl.cnf there would
+      # load a provider DLL into dcert).
+      - name: No build machine path in OPENSSLDIR
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $runnerTemp = $env:RUNNER_TEMP
+          $version = (& dist-bin/dcert.exe --version) -join "`n"
+          Write-Host $version
+          if ($version.Contains($runnerTemp)) {
+            Write-Host "::error::dcert --version reports an OPENSSLDIR under RUNNER_TEMP ($runnerTemp)"
+            exit 1
+          }
+          # The directories OpenSSL could load a config, engine or provider
+          # from sit under the install prefix (RUNNER_TEMP\openssl\). Source
+          # file names under RUNNER_TEMP\openssl-src (__FILE__ in error and
+          # assert reports) are labels, not paths it opens, so the search is
+          # for the prefix. OpenSSL also keeps its configure flags (with the
+          # -DOPENSSLDIR, -DENGINESDIR and -DMODULESDIR defines) as text
+          # behind "compiler: " for OpenSSL_version(OPENSSL_CFLAGS); that is
+          # never used as a path. Any other occurrence fails.
+          $prefix = Join-Path $runnerTemp "openssl\"
+          $failed = $false
+          foreach ($exe in "dist-bin/dcert.exe", "dist-bin/dcert-mcp.exe") {
+            $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $exe))
+            foreach ($enc in [System.Text.Encoding]::ASCII, [System.Text.Encoding]::Unicode) {
+              $text = $enc.GetString($bytes)
+              $at = $text.IndexOf($prefix)
+              while ($at -ge 0) {
+                $start = $text.LastIndexOf([char]0, $at) + 1
+                $string = $text.Substring($start, [Math]::Min(400, $text.Length - $start))
+                $end = $string.IndexOf([char]0)
+                if ($end -ge 0) { $string = $string.Substring(0, $end) }
+                if ($string.StartsWith("compiler: ")) {
+                  Write-Host "allowed (OpenSSL compiler flags text) in ${exe}: $($string.Substring(0, [Math]::Min(120, $string.Length)))..."
+                } else {
+                  Write-Host "::error::$exe contains the OpenSSL install prefix $prefix in: $string"
+                  $failed = $true
+                }
+                $at = $text.IndexOf($prefix, $start + [Math]::Max(1, $string.Length))
+              }
+            }
+          }
+          if ($failed) { exit 1 }
+          Write-Host "No OpenSSL install path under RUNNER_TEMP in the Windows binaries"
 
       - name: Package artifact
         shell: pwsh

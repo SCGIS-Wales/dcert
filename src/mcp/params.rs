@@ -371,6 +371,12 @@ pub(crate) struct DiagnoseEndpointParams {
     /// (default: false). Refused unless the server sets DCERT_MCP_ALLOW_NO_VERIFY=1.
     #[serde(default)]
     pub(crate) no_verify: bool,
+    /// Probe this many times, per address when the name resolves to several, and report the
+    /// outcome distribution in `probes` and `outcomes` (1 to 20, default 1). After a handshake
+    /// failure every address is probed once even without it, and `address_split` names the
+    /// addresses that fail when only some do.
+    #[serde(default)]
+    pub(crate) repeat: Option<u64>,
     /// mTLS client identity and custom CA
     #[serde(flatten, default)]
     pub(crate) mtls: MtlsParams,
@@ -975,6 +981,7 @@ impl ToCliArgs for DiagnoseEndpointParams {
         out.value("format", Some("json"))
             .flag("show-body", self.show_body)
             .flag("no-verify", self.no_verify)
+            .value("repeat", self.repeat)
             .extend(&self.mtls)
             .extend(&self.http_tls);
     }

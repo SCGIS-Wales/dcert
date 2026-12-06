@@ -15,7 +15,7 @@ import datetime
 import re
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -105,6 +105,34 @@ def verdict(version: Version, spec: Mapping[str, Any], today: datetime.date) -> 
     return f"OpenSSL {text} is on branch {branch}, which has no floor and no exception"
 
 
+# Debian and Ubuntu package names of the system libssl, newest first.
+LIBSSL_PACKAGES = ("libssl3t64", "libssl3")
+
+
+def distro_package_version(
+    run: Callable[..., Any] = subprocess.run,
+) -> str | None:
+    """The installed libssl package and version (``libssl3 3.0.2-0ubuntu1.20``), or None.
+
+    Upstream 3.0 fixes are premium support only, so a distro managed binary is
+    only as patched as the host's security updates; the floor check prints
+    this so the build log records which package was tested.
+    """
+    for package in LIBSSL_PACKAGES:
+        try:
+            result = run(
+                ["dpkg-query", "-W", "-f=${Version}", package],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except OSError:
+            return None
+        if result.returncode == 0 and result.stdout.strip():
+            return f"{package} {result.stdout.strip()}"
+    return None
+
+
 def run_version(binary: Path) -> str:
     result = subprocess.run([str(binary), "--version"], capture_output=True, text=True, check=False)  # noqa: S603
     if result.returncode != 0:
@@ -144,6 +172,12 @@ def main(binary: Path, floors: Path, today: datetime.datetime | None, report_onl
             return
         click.echo(f"FAIL {binary}: {reason}", err=True)
         sys.exit(1)
+    branch = f"{version[0]}.{version[1]}"
+    if branch in {str(b) for b in spec.get("distro_managed") or []}:
+        package = distro_package_version()
+        installed = package or "unknown (no dpkg)"
+        note = f"note: OpenSSL {branch} is distro managed; installed package: {installed}"
+        click.echo(note, err=True)
     click.echo(f"ok {binary}: OpenSSL {text}")
 
 

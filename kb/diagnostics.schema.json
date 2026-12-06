@@ -105,6 +105,11 @@
           "type": "string"
         },
         {
+          "const": "aws_nlb",
+          "description": "An AWS Network Load Balancer (*.elb.<region>.amazonaws.com). A TCP\nlistener passes the handshake through to its targets.",
+          "type": "string"
+        },
+        {
           "const": "aws",
           "description": "Any AWS service: implied by the two above, or an Amazon issued (ACM)\ncertificate or an amazonaws.com host. Weak on its own: an ACM\ncertificate can front CloudFront, an ALB, API Gateway and more.",
           "type": "string"
@@ -515,6 +520,62 @@
           "required": [
             "type",
             "pattern"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The failed handshake was classified as one of `any_of`:\n`closed_before_server_hello`, `reset_before_server_hello`,\n`no_server_response`, `alert_received`, `not_tls`,\n`closed_mid_handshake`.",
+          "properties": {
+            "any_of": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "handshake_outcome",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "any_of"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The server sent at most `max` bytes during the failed handshake.",
+          "properties": {
+            "max": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "server_bytes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "max"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Whether `--resolve` or `--connect-to` redirected this target (which\nalso bypasses any forward proxy).",
+          "properties": {
+            "type": {
+              "const": "connect_override",
+              "type": "string"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "value"
           ],
           "type": "object"
         }

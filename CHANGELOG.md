@@ -10,6 +10,36 @@ nothing (documentation, plans) do not cut a release and wait under
 
 ## Unreleased
 
+### Added
+
+- Handshake failures say what the server did: closed or reset the connection before
+  answering the ClientHello, stayed silent, sent a named TLS alert (and whether before
+  ServerHello), answered in plain text (shown escaped) or ended the handshake partway.
+  Pretty output adds TCP, TLS byte count and OpenSSL lines (`--debug` adds the bytes in
+  hex), and `--format json` or `yaml` prints a failure record with `error.class`,
+  `tcp`, `tls` and `openssl` on stdout instead of a line on stderr.
+- Knowledge base entries for each class, with separate AWS Network Load Balancer
+  entries (platform `aws_nlb`) for target health, PROXY protocol v2 and reset metrics.
+  A plain text answer through `--resolve` or `--connect-to` no longer suggests a
+  captive portal.
+- `dcert diagnose` probes every address of a name after a handshake failure and names
+  the addresses that fail when only some do; `--repeat N` (1 to 20) probes N times and
+  prints the outcome distribution. The MCP `diagnose_endpoint` tool takes `repeat`.
+- `dcert --version` prints the `OPENSSLDIR` of the linked OpenSSL.
+
+### Changed
+
+- HTTP client handshake failures (AIA, OCSP, Vault) carry the same OpenSSL detail line.
+- Pull requests that change only documentation skip the build and test jobs.
+
+### Security
+
+- OpenSSL floors raised to 3.5.10 and 4.0.4, and the Windows build to 3.5.10 (the
+  1 December 2026 releases).
+- The Windows OpenSSL is built with `OSSL_WINCTX=dcert` and `no-autoload-config`, so it
+  no longer looks for `openssl.cnf` under the CI runner's temporary folder.
+- `url` 2.5.9 (RUSTSEC-2026-0592) and `cookie` 0.18.3 (RUSTSEC-2026-0594).
+
 ## 4.0.14 (2026-11-21)
 
 ### CI

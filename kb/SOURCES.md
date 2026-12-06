@@ -213,7 +213,7 @@ and the clientAuth compliance finding.
 | Sectigo, clarifying X9 PKI | https://www.sectigo.com/blog/clarifying-x9-pki-what-x9-certificates-are-and-are-not |
 | Sectigo, Chrome Root Program clientAuth and private PKI | https://www.sectigo.com/blog/chrome-root-program-clientauth-private-pki |
 | Sectigo public certificate chains | https://www.sectigo.com/knowledge-base/detail/Access-New-Sectigo-Certificate-Chain |
-| NSS certdata.txt (email trust bits), NSS_3_134_RTM | https://raw.githubusercontent.com/nss-dev/nss/NSS_3_134_RTM/lib/ckfw/builtins/certdata.txt |
+| NSS certdata.txt (email trust bits), NSS_3_134_RTM | https://raw.githubusercontent.com/mozilla/nss/NSS_3_134_RTM/lib/ckfw/builtins/certdata.txt |
 
 ## Root stores and cloud provider CAs
 
@@ -226,3 +226,18 @@ Read on 2026-11-21 for `tls.handshake.root-not-in-mozilla` and `tls.handshake.aw
 | Amazon RDS SSL/TLS | https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html |
 | Amazon RDS certificate rotation | https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL-certificate-rotation.html |
 | Cloud SQL SSL/TLS (per-instance server CA) | https://docs.cloud.google.com/sql/docs/mysql/authorize-ssl |
+
+## Handshake failures before ServerHello
+
+Read on 2026-12-06 for the `tls.handshake.closed-before-server-hello`,
+`reset-before-server-hello`, `no-response`, `plaintext-backend` and
+`no-certificate-for-sni` entries and their `.aws-nlb` variants.
+
+| Topic | URL |
+|-------|-----|
+| Health checks for Network Load Balancer target groups | https://docs.aws.amazon.com/elasticloadbalancing/latest/network/target-group-health-checks.html |
+| Troubleshoot your Network Load Balancer | https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-troubleshooting.html |
+| Envoy, matching filter chains in listeners | https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/advanced/matching/matching_listener |
+| RFC 8446, TLS 1.3 (ClientHello, record layer, alerts) | https://www.rfc-editor.org/rfc/rfc8446 |
+| RFC 6066, server name indication | https://www.rfc-editor.org/rfc/rfc6066#section-3 |
+| RFC 9293, TCP reset generation | https://www.rfc-editor.org/rfc/rfc9293#section-3.5.2 |

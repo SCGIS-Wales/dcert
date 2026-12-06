@@ -52,6 +52,7 @@ fn sample(property: &str) -> Map<String, Value> {
         | "allow_legacy_tls" => json!(true),
         "issuer_timeout" => json!(3),
         "max_handshakes" => json!(50),
+        "repeat" => json!(3),
         "policy" => json!("ELBSecurityPolicy-2016-08"),
         "provider" => json!("aws_nlb"),
         "versions" => json!(["1.2", "1.3"]),

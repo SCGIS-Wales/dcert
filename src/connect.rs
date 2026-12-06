@@ -121,6 +121,15 @@ impl ConnectOverrides {
         Self { entries }
     }
 
+    /// A copy with `entry` checked before every other entry (used to pin one
+    /// probe to one address).
+    pub fn with_first(&self, entry: ConnectOverride) -> Self {
+        let mut entries = Vec::with_capacity(self.entries.len() + 1);
+        entries.push(entry);
+        entries.extend_from_slice(&self.entries);
+        Self { entries }
+    }
+
     /// Find the first entry matching `host`/`port`, resolving the effective port.
     pub fn lookup(&self, host: &str, port: u16) -> Option<ResolvedOverride<'_>> {
         self.entries

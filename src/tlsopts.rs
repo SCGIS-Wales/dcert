@@ -310,6 +310,20 @@ pub struct ProbeOptions<'a> {
 }
 
 impl<'a> ProbeOptions<'a> {
+    /// The same options with `entry` checked before the `--resolve` and
+    /// `--connect-to` table, to pin a probe to one address.
+    pub fn with_connect_override(&self, entry: ConnectOverride) -> ProbeOptions<'a> {
+        ProbeOptions {
+            tls: self.tls,
+            connection: self.connection,
+            identity: self.identity,
+            settings: self.settings.clone(),
+            proxy: self.proxy.clone(),
+            connect_overrides: self.connect_overrides.with_first(entry),
+            debug: self.debug,
+        }
+    }
+
     /// Validate and resolve the options. Fails on an impossible TLS version
     /// range or an unusable proxy URL.
     pub fn new(

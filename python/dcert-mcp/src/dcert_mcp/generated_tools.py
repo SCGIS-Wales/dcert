@@ -111,6 +111,7 @@ async def diagnose_endpoint(
     pq_probe: bool | None = None,
     proxy: str | None = None,
     read_timeout: int | None = None,
+    repeat: int | None = None,
     resolve: str | list[str] | None = None,
     show_body: bool = False,
     sni: str | None = None,
@@ -136,8 +137,12 @@ async def diagnose_endpoint(
     plus `platforms` (the products fingerprinted from headers, body, host and chain; vendor specific
     findings require one, so a non AWS endpoint never gets CloudFront or API Gateway advice) and
     `context` notes explaining what the status, headers and body sentences of a CloudFront or API
-    Gateway response mean. Supports mTLS, connection overrides and per request proxy settings like
-    analyze_certificate.
+    Gateway response mean. When the TLS handshake fails, `failure` classifies what the server did
+    (`class`: closed_before_server_hello, reset_before_server_hello, no_server_response,
+    alert_received, not_tls, closed_mid_handshake or other) with TCP, TLS byte counts and OpenSSL
+    detail; a name with several addresses is probed per address (`probes`, `outcomes`,
+    `address_split`), and `repeat` probes several times. Supports mTLS, connection overrides and per
+    request proxy settings like analyze_certificate.
 
     Args:
         target: HTTPS URL or hostname to probe (a gateway, CDN, origin or any TLS endpoint)
@@ -188,6 +193,10 @@ async def diagnose_endpoint(
             (http://user:pass@proxy.corp:3128). Pass an empty string to force a direct connection.
             Note that `connect_to` and `resolve` always bypass the proxy.
         read_timeout: Read timeout in seconds (default: 5)
+        repeat: Probe this many times, per address when the name resolves to several, and report the
+            outcome distribution in `probes` and `outcomes` (1 to 20, default 1). After a handshake
+            failure every address is probed once even without it, and `address_split` names the
+            addresses that fail when only some do.
         resolve: Pin "HOST:PORT" to specific IP addresses instead of using DNS, like curl's
             --resolve. The hostname is still used for SNI, the Host header and certificate
             validation. Format "HOST:PORT:ADDRESS", where HOST may be "*" and ADDRESS may be several
@@ -236,6 +245,7 @@ async def diagnose_endpoint(
             "pq_probe": pq_probe,
             "proxy": proxy,
             "read_timeout": read_timeout,
+            "repeat": repeat,
             "resolve": resolve,
             "sni": sni,
             "starttls": starttls,

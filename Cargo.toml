@@ -130,6 +130,10 @@ wiremock = "0.6"
 # --resolve / --connect-to overrides are exercised end to end rather than only
 # at the argument-parsing layer.
 openssl = "0.10"
+# SO_LINGER for the handshake failure simulator (tests/support/handshake_sim.rs):
+# a reset needs a zero linger, which std only offers on nightly. Already in
+# Cargo.lock through the MCP server's dependencies.
+socket2 = "0.6"
 
 
 [lints.rust]

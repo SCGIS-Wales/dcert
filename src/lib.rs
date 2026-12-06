@@ -15,6 +15,7 @@ pub mod deadline;
 pub mod debug;
 pub mod diagnose;
 pub mod dns;
+pub mod handshake;
 pub mod http;
 pub mod kbref;
 pub mod keyex;

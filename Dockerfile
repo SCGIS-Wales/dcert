@@ -9,12 +9,14 @@
 # Dependabot's docker ecosystem opens a pull request when the tag moves on.
 FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
 
-# zlib1g is upgraded explicitly: the pinned base layer carries a version with
-# CVE-2026-85091 (heap buffer overflow in gz_vacate), fixed in 1.3.1-1+deb13u1.
-# Remove the --only-upgrade once the pinned digest already includes the fix.
+# zlib1g and libzstd1 are upgraded explicitly: the pinned base layer carries
+# versions with CVE-2026-85091 (zlib heap buffer overflow in gz_vacate, fixed in
+# 1.3.1-1+deb13u1) and CVE-2026-124851 (zstd information disclosure, fixed in
+# 1.5.7+dfsg-1+deb13u1). Remove each --only-upgrade once the pinned digest
+# already includes its fix.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
-    && apt-get install -y --no-install-recommends --only-upgrade zlib1g \
+    && apt-get install -y --no-install-recommends --only-upgrade zlib1g libzstd1 \
     && rm -rf /var/lib/apt/lists/*
 
 # dcert-mcp spawns the dcert binary as a subprocess and binds an unprivileged

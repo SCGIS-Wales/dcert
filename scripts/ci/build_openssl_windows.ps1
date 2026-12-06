@@ -43,7 +43,14 @@ if (-not (Test-Path (Join-Path $Prefix "lib/libcrypto.lib"))) {
         # Step 2: static, no tests or docs; the legacy provider matches the
         # `legacy` feature the vendored build had. Next: build and install.
         Invoke-Checked {
+            # OSSL_WINCTX=dcert: OPENSSLDIR, ENGINESDIR and MODULESDIR come
+            # from HKLM\SOFTWARE\Wow6432Node\OpenSSL-<major>.<minor>-dcert, and
+            # loading a config or module fails when that key is absent, so the
+            # build path below (under RUNNER_TEMP) is never searched on a
+            # user's machine. no-autoload-config: dcert never reads openssl.cnf.
+            # See NOTES-WINDOWS.md in the OpenSSL source and CVE-2026-34054.
             perl Configure VC-WIN64A no-shared no-tests no-docs enable-legacy `
+                no-autoload-config "-DOSSL_WINCTX=dcert" `
                 "--prefix=$Prefix" "--openssldir=$Prefix\ssl"
         }
         Invoke-Checked { nmake /S }
