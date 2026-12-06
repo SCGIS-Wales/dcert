@@ -10,6 +10,8 @@ nothing (documentation, plans) do not cut a release and wait under
 
 ## Unreleased
 
+## 4.0.16 (2026-12-06)
+
 ### Changed
 
 - Root stores refreshed from CCADB: Chrome no longer trusts Buypass Class 2 and Class 3
