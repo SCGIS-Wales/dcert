@@ -11,6 +11,8 @@
 ^https://pypi\.org/manage/
 ^https://github\.com/[^/]+/[^/]+/settings
 ^https://(www\.)?linkedin\.com/
+# Gitiles answers CI runners with 503 (the page serves 200 to a browser)
+^https://chromium\.googlesource\.com/
 # Release assets of the newest release exist only after it publishes
 /releases/download/
 /releases/latest/download/

@@ -1177,16 +1177,21 @@ jobs:
             Write-Host "::error::dcert --version reports an OPENSSLDIR under RUNNER_TEMP ($runnerTemp)"
             exit 1
           }
-          # OpenSSL keeps its configure flags (including the -DOPENSSLDIR,
-          # -DENGINESDIR and -DMODULESDIR defines) as informational text
-          # behind "compiler: ", reported by OpenSSL_version(OPENSSL_CFLAGS)
-          # and never used as a path. Any other occurrence fails.
+          # The directories OpenSSL could load a config, engine or provider
+          # from sit under the install prefix (RUNNER_TEMP\openssl\). Source
+          # file names under RUNNER_TEMP\openssl-src (__FILE__ in error and
+          # assert reports) are labels, not paths it opens, so the search is
+          # for the prefix. OpenSSL also keeps its configure flags (with the
+          # -DOPENSSLDIR, -DENGINESDIR and -DMODULESDIR defines) as text
+          # behind "compiler: " for OpenSSL_version(OPENSSL_CFLAGS); that is
+          # never used as a path. Any other occurrence fails.
+          $prefix = Join-Path $runnerTemp "openssl\"
           $failed = $false
           foreach ($exe in "dist-bin/dcert.exe", "dist-bin/dcert-mcp.exe") {
             $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $exe))
             foreach ($enc in [System.Text.Encoding]::ASCII, [System.Text.Encoding]::Unicode) {
               $text = $enc.GetString($bytes)
-              $at = $text.IndexOf($runnerTemp)
+              $at = $text.IndexOf($prefix)
               while ($at -ge 0) {
                 $start = $text.LastIndexOf([char]0, $at) + 1
                 $string = $text.Substring($start, [Math]::Min(400, $text.Length - $start))
@@ -1195,15 +1200,15 @@ jobs:
                 if ($string.StartsWith("compiler: ")) {
                   Write-Host "allowed (OpenSSL compiler flags text) in ${exe}: $($string.Substring(0, [Math]::Min(120, $string.Length)))..."
                 } else {
-                  Write-Host "::error::$exe contains the build path $runnerTemp in: $string"
+                  Write-Host "::error::$exe contains the OpenSSL install prefix $prefix in: $string"
                   $failed = $true
                 }
-                $at = $text.IndexOf($runnerTemp, $start + [Math]::Max(1, $string.Length))
+                $at = $text.IndexOf($prefix, $start + [Math]::Max(1, $string.Length))
               }
             }
           }
           if ($failed) { exit 1 }
-          Write-Host "No RUNNER_TEMP path the Windows binaries can use"
+          Write-Host "No OpenSSL install path under RUNNER_TEMP in the Windows binaries"
 
       - name: Package artifact
         shell: pwsh
