@@ -9,7 +9,7 @@ mozilla_email:
   # certdata.txt at a release tag. Roots trusted for websites are in
   # webpki-root-certs already. Roots with an email distrust date are left out.
   nss_tag: NSS_3_134_RTM
-  url: https://raw.githubusercontent.com/nss-dev/nss/{tag}/lib/ckfw/builtins/certdata.txt
+  url: https://raw.githubusercontent.com/mozilla/nss/{tag}/lib/ckfw/builtins/certdata.txt
   sha256: 6d177e33ab54b338edfee24dc3868585833636716a320a725137ab4a15927292
   output: src/trust_anchors/mozilla_email.pem
 

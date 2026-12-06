@@ -213,7 +213,7 @@ and the clientAuth compliance finding.
 | Sectigo, clarifying X9 PKI | https://www.sectigo.com/blog/clarifying-x9-pki-what-x9-certificates-are-and-are-not |
 | Sectigo, Chrome Root Program clientAuth and private PKI | https://www.sectigo.com/blog/chrome-root-program-clientauth-private-pki |
 | Sectigo public certificate chains | https://www.sectigo.com/knowledge-base/detail/Access-New-Sectigo-Certificate-Chain |
-| NSS certdata.txt (email trust bits), NSS_3_134_RTM | https://raw.githubusercontent.com/nss-dev/nss/NSS_3_134_RTM/lib/ckfw/builtins/certdata.txt |
+| NSS certdata.txt (email trust bits), NSS_3_134_RTM | https://raw.githubusercontent.com/mozilla/nss/NSS_3_134_RTM/lib/ckfw/builtins/certdata.txt |
 
 ## Root stores and cloud provider CAs
 

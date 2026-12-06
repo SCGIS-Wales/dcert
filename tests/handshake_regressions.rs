@@ -1,6 +1,8 @@
 //! End to end tests for handshake failure diagnostics: each simulator shape
 //! run through the built `dcert` binary, in pretty, JSON and `diagnose` form.
 
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
 mod support;
 
 use std::net::SocketAddr;
