@@ -91,3 +91,38 @@ def test_report_only_does_not_fail_below_the_floor(tmp_path: Path) -> None:
     runner = CliRunner()
     assert runner.invoke(floor.main, [str(binary)]).exit_code == 1
     assert runner.invoke(floor.main, ["--report-only", str(binary)]).exit_code == 0
+
+
+class _Done:
+    def __init__(self, code: int, out: str) -> None:
+        self.returncode = code
+        self.stdout = out
+
+
+def test_distro_package_version_reads_dpkg() -> None:
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **_: Any) -> _Done:
+        calls.append(cmd)
+        return _Done(0, "3.0.13-0ubuntu3.6") if cmd[-1] == "libssl3" else _Done(1, "")
+
+    assert floor.distro_package_version(run) == "libssl3 3.0.13-0ubuntu3.6"
+    assert [c[-1] for c in calls] == ["libssl3t64", "libssl3"]
+
+
+def test_distro_package_version_without_dpkg() -> None:
+    def run(cmd: list[str], **_: Any) -> _Done:
+        raise FileNotFoundError(cmd[0])
+
+    assert floor.distro_package_version(run) is None
+
+
+def test_distro_managed_binary_notes_the_package(tmp_path: Path) -> None:
+    from click.testing import CliRunner
+
+    binary = tmp_path / "fake"
+    binary.write_text("#!/bin/sh\necho 'dcert 1'\necho 'OpenSSL 3.0.13 30 Jan 2024'\n")
+    binary.chmod(0o755)
+    result = CliRunner().invoke(floor.main, [str(binary)])
+    assert result.exit_code == 0
+    assert "distro managed; installed package:" in result.output

@@ -122,8 +122,10 @@ fn check_subcommand_and_separator_route_a_subcommand_named_target() {
         .args(["check", "--format", "json", "--", "kb"])
         .output()
         .expect("failed to run dcert");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Failed to read PEM file: kb"), "{stderr}");
+    // JSON output carries the failure on stdout (README, Exit Codes).
+    let parsed = json_output(&output);
+    let message = parsed["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("Failed to read PEM file: kb"), "{parsed}");
 }
 
 #[cfg(unix)]
@@ -178,9 +180,11 @@ fn cli_refuses_a_loopback_target_when_private_destinations_are_denied() {
         .args([&server.url(), "--no-verify", "--format", "json"])
         .output()
         .expect("failed to run dcert");
-    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
-    assert!(stderr.contains("DCERT_DENY_PRIVATE_TARGETS"), "{stderr}");
+    let parsed = json_output(&output);
+    assert_eq!(parsed["error"]["class"], "other", "{parsed}");
+    let message = parsed["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("DCERT_DENY_PRIVATE_TARGETS"), "{parsed}");
 }
 
 #[test]

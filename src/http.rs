@@ -893,7 +893,10 @@ impl<In: Transport> Connector<In> for OpensslConnector {
                     return ureq::Error::from(std::io::Error::new(io.kind(), io.to_string()));
                 }
                 let detail = if verify == openssl::x509::X509VerifyResult::OK {
-                    error.to_string()
+                    // The same OpenSSL detail line as a probe's handshake
+                    // failure, so a pasted error is always interpretable.
+                    let openssl = crate::handshake::OpensslDetail::from_ssl_error(&error);
+                    format!("{error} (OpenSSL: {})", openssl.summary())
                 } else {
                     format!("certificate verify failed: {}", verify.error_string())
                 };
@@ -1163,6 +1166,29 @@ mod tests {
                 .to_ascii_lowercase()
                 .contains("host: issuer.invalid")
         );
+    }
+
+    #[test]
+    fn handshake_failures_carry_the_openssl_detail() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut conn, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = conn.read(&mut buf);
+                let _ = conn.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n");
+            }
+        });
+        let client = blocking_client(&HttpClientOptions {
+            timeout: Some(Duration::from_secs(5)),
+            ..Default::default()
+        })
+        .unwrap();
+        let err = client.get(&format!("https://127.0.0.1:{port}/")).send().unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("(OpenSSL: SSL_ERROR_SSL"), "{text}");
+        assert!(text.contains(openssl::version::version()), "{text}");
     }
 
     #[test]

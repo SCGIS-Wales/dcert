@@ -630,6 +630,25 @@ Options:
 | 7 | Key mismatch (private key doesn't match certificate) |
 | 8 | Revocation check failed -- `--check-revocation` could not determine the status (responder unreachable, malformed or unverifiable response) |
 
+A target that fails outright (exit code 2) still has a record. With `--format json` or `yaml`, dcert prints it on stdout and writes nothing to stderr; pretty output keeps the `Error:` line and its detail block on stderr. Several targets give one document keyed by target, with a failure record in place of the certificates:
+
+```json
+{
+  "target": "https://api.example.com",
+  "error": {
+    "class": "closed_before_server_hello",
+    "message": "TLS handshake failed: the server closed the TCP connection without answering the TLS ClientHello",
+    "tcp": { "peer": "203.0.113.10:443", "connect_ms": 12 },
+    "tls": { "bytes_sent": 1594, "bytes_received": 0, "client_hello_sent": true, "first_byte_ms": null, "ended_ms": 31, "last_read": "eof" },
+    "sni": "api.example.com",
+    "openssl": { "code": "SSL_ERROR_SSL", "io_error": null, "stack": [], "raw": "...", "version": "OpenSSL 3.5.10 1 Dec 2026" }
+  },
+  "diagnosis": []
+}
+```
+
+`class` is one of `closed_before_server_hello`, `reset_before_server_hello`, `no_server_response`, `alert_received` (with `level`, `description`, `name` and `before_server_hello`), `not_tls` (with `preview` and `looks_like`), `closed_mid_handshake` or `other` (any other failure, which has only `message`). `diagnosis` holds the knowledge base findings when diagnostics are on.
+
 ---
 
 ### dcert csr -- CSR Creation & Validation
@@ -1119,7 +1138,25 @@ dcert diagnose https://api.example.com --client-cert client.pem --client-key cli
 
 # Probe a specific origin behind the distribution
 dcert diagnose https://api.example.com --connect-to origin.internal:8443
+
+# Probe five times (per address) and show how the outcomes are distributed
+dcert diagnose https://api.example.com --repeat 5
 ```
+
+#### Handshake failures before ServerHello
+
+When the handshake fails, dcert records what crossed the wire and names what the server did, instead of repeating OpenSSL's text:
+
+```
+Error: https://api.example.com: TLS handshake failed: the server closed the TCP connection without answering the TLS ClientHello
+  TCP: connected to 203.0.113.10:443 in 12 ms
+  TLS: sent 1594 bytes (ClientHello, SNI api.example.com), received 0 bytes, closed by peer after 31 ms
+  OpenSSL: SSL_ERROR_SSL, unexpected eof while reading, 1 queued error(s) (OpenSSL 3.5.10 1 Dec 2026)
+```
+
+The classes are a close or a reset before any answer, silence until `--read-timeout`, a TLS alert (named, and whether it came before ServerHello), a plain text answer (an HTTP response, an SSH banner or a PROXY protocol header, shown escaped), and a close partway through the handshake. `--debug` adds the received bytes in hex. Each class has knowledge base entries naming the usual causes: load balancer targets, gateway SNI routing, Apigee host aliases and PROXY protocol for a close; target health for a reset; filtering for silence; a plain HTTP port. On an AWS Network Load Balancer name (`*.elb.<region>.amazonaws.com`), separate entries add target group health, the `proxy_protocol_v2.enabled` attribute and the reset count metrics.
+
+When the name resolves to several addresses (a load balancer resolves to one per zone), `diagnose` probes each address after a handshake failure and prints a table of address, outcome, bytes received and time. When only some addresses fail, it says which, since the cause is then the targets or zone behind them rather than the whole service. `--repeat N` (1 to 20) probes N times per address and prints the outcome distribution. In JSON the same data is in `probes`, `outcomes` and `address_split`, and the failure is in `failure` (the `error` object above) next to the `error` string.
 
 Findings are reported earliest layer first, so the primary attribution names the hop that actually failed:
 
@@ -1144,7 +1181,7 @@ dcert registers an OpenSSL certificate callback, so it knows whenever the server
 | `acceptable_client_cas` | CA names the server listed in its CertificateRequest; empty when it sent none |
 | `client_auth_required` | `true` for `required`, kept for existing callers |
 
-Vendor specific advice is scoped by **platform**. Before scoring, dcert fingerprints the products on the path from headers, body, host and chain (`aws_cloudfront`, `aws_api_gateway`, `aws`, `apigee`, `envoy`, `nginx`, `google_cloud`) and prints them as a `Platform:` line (`platforms` in JSON). CloudFront and API Gateway entries require their platform, so an mTLS refusal from Apigee hybrid, Envoy or nginx gets vendor neutral advice and no AWS links. When Apigee relays an AWS backend's `x-amzn-*` headers, the API Gateway finding is attributed to the origin. Knowledge base entries can use the same gate with a `platform` signal:
+Vendor specific advice is scoped by **platform**. Before scoring, dcert fingerprints the products on the path from headers, body, host and chain (`aws_cloudfront`, `aws_api_gateway`, `aws_nlb`, `aws`, `apigee`, `envoy`, `nginx`, `google_cloud`) and prints them as a `Platform:` line (`platforms` in JSON). CloudFront and API Gateway entries require their platform, so an mTLS refusal from Apigee hybrid, Envoy or nginx gets vendor neutral advice and no AWS links. When Apigee relays an AWS backend's `x-amzn-*` headers, the API Gateway finding is attributed to the origin. Knowledge base entries can use the same gate with a `platform` signal:
 
 ```yaml
 signals:

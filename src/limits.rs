@@ -20,6 +20,12 @@ pub const DEFAULT_ISSUER_TIMEOUT_SECS: u64 = 2;
 /// Accepted `--issuer-timeout` values.
 pub const ISSUER_TIMEOUT_RANGE: RangeInclusive<u64> = 1..=60;
 
+/// Accepted `dcert diagnose --repeat` values (decision D3: at most 20).
+pub const REPEAT_RANGE: RangeInclusive<u64> = 1..=20;
+
+/// Addresses `dcert diagnose` probes one by one when a name resolves to several.
+pub const MAX_PROBE_ADDRESSES: usize = 16;
+
 /// Accepted `--watch` intervals in seconds (one second to one day).
 pub const WATCH_RANGE: RangeInclusive<u64> = 1..=86_400;
 

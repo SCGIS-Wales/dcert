@@ -480,10 +480,17 @@ impl VerifyCapture {
     /// verification failures with the captured per-depth detail. When the
     /// server had asked for a client certificate the error carries that
     /// request, so diagnostics can attribute the failure to mTLS.
-    fn handshake_error(&self, e: &dyn std::fmt::Display, custom_ca: bool) -> anyhow::Error {
+    fn handshake_error(
+        &self,
+        e: &dyn std::fmt::Display,
+        custom_ca: bool,
+        failure: Option<crate::handshake::HandshakeFailureError>,
+    ) -> anyhow::Error {
         let err_str = e.to_string();
         let err = if err_str.contains("certificate verify failed") || err_str.contains("unable to get local issuer") {
             handshake_verify_error(&err_str, &self.errors(), custom_ca)
+        } else if let Some(failure) = failure {
+            anyhow::Error::new(failure)
         } else {
             anyhow::anyhow!("TLS handshake failed: {e}")
         };
@@ -495,8 +502,15 @@ impl VerifyCapture {
     fn with_cert_request(&self, err: anyhow::Error) -> anyhow::Error {
         let request = self.cert_request.get();
         if request.requested {
+            // Keep OpenSSL's text in the message: the diagnostics match it.
+            let message = err
+                .downcast_ref::<crate::handshake::HandshakeFailureError>()
+                .map_or_else(
+                    || format!("{err:#}"),
+                    crate::handshake::HandshakeFailureError::evidence_text,
+                );
             anyhow::Error::new(crate::mtls::CertRequestedError {
-                message: format!("{err:#}"),
+                message,
                 acceptable_cas: request.acceptable_cas,
             })
         } else {
@@ -1009,6 +1023,68 @@ struct DialInfo {
     deadline: crate::deadline::DeadlineGuard,
 }
 
+/// What the server did to a failed handshake, from the bytes [`TapStream`]
+/// saw. The message names the server's behaviour for the shapes OpenSSL
+/// reports badly (a close, a reset, silence, plain text, an alert before
+/// ServerHello); later failures keep OpenSSL's message, which may quote a
+/// decrypted TLS 1.3 alert, and only gain the structured detail.
+///
+/// [`TapStream`]: crate::handshake::TapStream
+fn handshake_failure<S: std::fmt::Debug>(
+    e: &openssl::ssl::HandshakeError<S>,
+    tap: &crate::handshake::TranscriptHandle,
+    dialled: &DialInfo,
+    probe: &TlsProbeOptions<'_>,
+    sni: &str,
+) -> crate::handshake::HandshakeFailureError {
+    use crate::handshake::{HandshakeFailure, HandshakeFailureError, OpensslDetail, TcpSummary, TranscriptSummary};
+    let transcript = tap.snapshot();
+    let class = crate::handshake::classify(
+        &transcript,
+        Duration::from_secs(probe.read_timeout_secs.max(1)),
+        dialled.deadline.expired(),
+    );
+    let openssl = OpensslDetail::from_handshake(e);
+    let names_the_server = match &class {
+        HandshakeFailure::AlertReceived {
+            before_server_hello, ..
+        } => *before_server_hello,
+        HandshakeFailure::ClosedMidHandshake { .. } | HandshakeFailure::Other => false,
+        _ => true,
+    };
+    let message = if names_the_server {
+        format!("TLS handshake failed: {}", class.headline())
+    } else {
+        format!("TLS handshake failed: {}", openssl.raw)
+    };
+    debug_log!(
+        probe.debug,
+        "Handshake transcript: sent {} bytes, received {} bytes, last read {:?}",
+        transcript.bytes_written,
+        transcript.bytes_read,
+        transcript.last_read
+    );
+    if probe.debug && !transcript.prefix.is_empty() {
+        debug_log!(
+            true,
+            "Received bytes: {}",
+            crate::debug::display_safe(&crate::handshake::hex_preview(&transcript.prefix))
+        );
+    }
+    HandshakeFailureError {
+        class,
+        tcp: TcpSummary {
+            peer: dialled.peer_address.clone(),
+            connect_ms: dialled.l4_latency,
+            connect_override: dialled.connect_override.clone(),
+        },
+        tls: TranscriptSummary::from(&transcript),
+        sni: (!sni.is_empty()).then(|| sni.to_string()),
+        openssl,
+        message,
+    }
+}
+
 /// Layers 3 and 4: reach `host:port` through a `--resolve`/`--connect-to`
 /// override, directly, or through the forward proxy (HTTPS only, and never
 /// for an override), then apply the read timeout. Shared by the HTTPS probe,
@@ -1257,9 +1333,19 @@ pub fn fetch_tls_chain_openssl(opts: &TlsFetchOptions<'_>) -> Result<TlsConnecti
     // without SNI only when OpenSSL can parse it, which it cannot in brackets.
     let sni_host = probe.sni_override.unwrap_or_else(|| unbracket(host));
     let identity_configured = opts.identity.is_configured();
+    let (stream, tap) = crate::handshake::TapStream::new(stream);
     let mut ssl_stream = match connector.connect(sni_host, stream) {
         Ok(s) => s,
         Err(e) => {
+            let failure = handshake_failure(&e, &tap, &dialled, probe, sni_host);
+            // Silence is reported as such, not as the read timeout's
+            // "would have blocked" or the probe budget running out.
+            if matches!(
+                failure.class,
+                crate::handshake::HandshakeFailure::NoServerResponse { .. }
+            ) {
+                return Err(anyhow::Error::new(failure));
+            }
             if dialled.deadline.expired() {
                 return Err(dialled.deadline.timeout_error("the TLS handshake"));
             }
@@ -1295,7 +1381,7 @@ pub fn fetch_tls_chain_openssl(opts: &TlsFetchOptions<'_>) -> Result<TlsConnecti
                 }
                 // Fall through to the regular error path if no chain was captured.
             }
-            return Err(verify.handshake_error(&e, probe.ca_cert_path.is_some()));
+            return Err(verify.handshake_error(&e, probe.ca_cert_path.is_some(), Some(failure)));
         }
     };
 
@@ -1608,11 +1694,18 @@ pub fn fetch_tls_chain_starttls(opts: &StarttlsFetchOptions<'_>) -> Result<TlsCo
     let (connector, capture) = build_connector(&ConnectorOptions::from_probe(probe, opts.identity, None))?;
 
     let sni_host = probe.sni_override.unwrap_or(opts.host);
+    let (stream, tap) = crate::handshake::TapStream::new(stream);
     let ssl_stream = connector.connect(sni_host, stream).map_err(|e| {
-        if dialled.deadline.expired() {
+        let failure = handshake_failure(&e, &tap, &dialled, probe, sni_host);
+        if matches!(
+            failure.class,
+            crate::handshake::HandshakeFailure::NoServerResponse { .. }
+        ) {
+            anyhow::Error::new(failure)
+        } else if dialled.deadline.expired() {
             dialled.deadline.timeout_error("the TLS handshake")
         } else {
-            capture.handshake_error(&e, probe.ca_cert_path.is_some())
+            capture.handshake_error(&e, probe.ca_cert_path.is_some(), Some(failure))
         }
     })?;
 
@@ -1749,18 +1842,25 @@ pub fn scan_handshake(req: &PqProbeRequest<'_>, probe: &TlsProbeOptions<'_>) -> 
         ProbeTransport::Tls => req.proxy_config,
         ProbeTransport::Starttls(_) => None,
     };
-    let (mut stream, _dialled) = dial(req.host, req.port, probe, proxy)?;
+    let (mut stream, dialled) = dial(req.host, req.port, probe, proxy)?;
     if let ProbeTransport::Starttls(protocol) = req.transport {
         negotiate_starttls(&mut stream, protocol, probe.debug)?;
     }
     let (connector, _capture) = build_connector(&ConnectorOptions::from_probe(probe, req.identity, req.alpn))?;
     let sni_host = probe.sni_override.unwrap_or(req.host);
+    let (stream, tap) = crate::handshake::TapStream::new(stream);
     match connector.connect(sni_host, stream) {
         Ok(ssl_stream) => Ok(ScanHandshake::read(ssl_stream.ssl())),
         Err(openssl::ssl::HandshakeError::Failure(mid)) if is_client_auth_required(&mid.error().to_string()) => {
             Ok(ScanHandshake::read(mid.ssl()))
         }
-        Err(e) => Err(anyhow::anyhow!("{e}")),
+        Err(e) => {
+            // Scans read the alert reason from OpenSSL's text, so the message
+            // stays OpenSSL's; the classification rides along.
+            let mut failure = handshake_failure(&e, &tap, &dialled, probe, sni_host);
+            failure.message = e.to_string();
+            Err(anyhow::Error::new(failure))
+        }
     }
 }
 

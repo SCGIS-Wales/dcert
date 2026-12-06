@@ -12,6 +12,9 @@ mod testutil;
 #[allow(unused_imports)]
 pub use testutil::*;
 
+/// Loopback servers that fail a TLS handshake in the ways middle boxes do.
+pub mod handshake_sim;
+
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 

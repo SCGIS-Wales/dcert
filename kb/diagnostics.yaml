@@ -199,6 +199,9 @@ entries:
         required: true
       - type: proxy_configured
         value: false
+      - type: connect_override
+        value: false
+        required: true
     root_cause: >
       The TLS handshake was answered with an HTTP response. A transparent
       proxy or captive portal on this network intercepts port 443 and returns
@@ -283,6 +286,179 @@ entries:
       - Check the SNI value (see --sni) is a hostname the server or gateway is configured for.
       - Add the hostname to the front end's host list (CDN alternate domain, gateway custom domain, ingress virtual host or Apigee environment group host alias) with a certificate that covers it.
     references:
+      - https://www.rfc-editor.org/rfc/rfc6066#section-3
+
+  - id: tls.handshake.closed-before-server-hello
+    title: Server closed the connection without answering the ClientHello
+    layer: tls_handshake
+    category: tls
+    weight: 0.85
+    signals:
+      - type: handshake_outcome
+        any_of: [closed_before_server_hello]
+        required: true
+      - type: server_bytes
+        max: 0
+        required: true
+    root_cause: >
+      The TCP connection opened, then closed before any TLS answer. A layer 4
+      pass through load balancer with no healthy target can still accept the
+      connection and then close it. A TLS gateway (Envoy, Istio or a
+      Kubernetes ingress) closes the connection when no filter chain matches
+      the SNI name. An Apigee hybrid environment group closes it when no host
+      alias names the host. A load balancer that sends a PROXY protocol
+      header to a gateway that does not expect one has the same effect.
+    remediation:
+      - Check that the load balancer has registered, healthy targets for this port.
+      - Retry with --sni set to a name the gateway is known to serve. If that works, the name is not routed.
+      - Inspect the gateway listeners and filter chains for this name and port (istioctl proxy-config listeners, or the Envoy admin /config_dump).
+      - On Apigee hybrid, check that the environment group's host aliases include this host.
+      - Check whether a PROXY protocol header is sent by the load balancer and expected by the gateway. Both ends must agree.
+    references:
+      - https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/advanced/matching/matching_listener
+      - https://www.rfc-editor.org/rfc/rfc8446#section-4.1.2
+
+  - id: tls.handshake.closed-before-server-hello.aws-nlb
+    title: Network Load Balancer closed the connection without a TLS answer
+    layer: tls_handshake
+    category: tls
+    weight: 0.9
+    signals:
+      - type: platform
+        any_of: [aws_nlb]
+        required: true
+      - type: handshake_outcome
+        any_of: [closed_before_server_hello]
+        required: true
+      - type: server_bytes
+        max: 0
+    root_cause: >
+      The host is an AWS Network Load Balancer. A TCP listener passes the
+      handshake to a target, so the close came from the target or from the
+      load balancer when no target could take the connection. When every
+      target is unhealthy, the load balancer fails open and still routes to
+      them.
+    remediation:
+      - Check target health in the target group (aws elbv2 describe-target-health).
+      - Check the target group attribute proxy_protocol_v2.enabled. If it is true, the targets must accept a PROXY protocol v2 header.
+      - Check the TCP_Target_Reset_Count and TCP_ELB_Reset_Count CloudWatch metrics for the load balancer.
+    references:
+      - https://docs.aws.amazon.com/elasticloadbalancing/latest/network/target-group-health-checks.html
+      - https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-troubleshooting.html
+
+  - id: tls.handshake.reset-before-server-hello
+    title: Server reset the connection without answering the ClientHello
+    layer: tls_handshake
+    category: tls
+    weight: 0.85
+    signals:
+      - type: handshake_outcome
+        any_of: [reset_before_server_hello]
+        required: true
+    root_cause: >
+      The TCP connection opened, then the server end sent a reset instead of a
+      TLS answer. A load balancer resets connections to a target that has
+      become unhealthy. A target that is restarting, or a network policy that
+      drops the flow after the connection opens, does the same.
+    remediation:
+      - Check the health of the targets behind the load balancer or service.
+      - Check whether the backend pods or processes are restarting.
+      - Check firewall and network policies between the load balancer and the targets.
+    references:
+      - https://www.rfc-editor.org/rfc/rfc9293#section-3.5.2
+
+  - id: tls.handshake.reset-before-server-hello.aws-nlb
+    title: Network Load Balancer reset the connection
+    layer: tls_handshake
+    category: tls
+    weight: 0.9
+    signals:
+      - type: platform
+        any_of: [aws_nlb]
+        required: true
+      - type: handshake_outcome
+        any_of: [reset_before_server_hello]
+        required: true
+    root_cause: >
+      The host is an AWS Network Load Balancer. It resets a connection when
+      the target it was routed to fails, and the target can reset it too.
+    remediation:
+      - Compare TCP_ELB_Reset_Count (sent by the load balancer) with TCP_Target_Reset_Count (sent by a target) in CloudWatch.
+      - Check target health in the target group (aws elbv2 describe-target-health).
+    references:
+      - https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-troubleshooting.html
+      - https://docs.aws.amazon.com/elasticloadbalancing/latest/network/target-group-health-checks.html
+
+  - id: tls.handshake.no-response
+    title: Server accepted the connection but never answered
+    layer: tls_handshake
+    category: tls
+    weight: 0.8
+    signals:
+      - type: handshake_outcome
+        any_of: [no_server_response]
+        required: true
+    root_cause: >
+      The TCP connection opened, the ClientHello was sent, and nothing came
+      back before the timeout. Something on the path accepted the connection
+      and then dropped the traffic: a firewall or security rule on the return
+      path, an overloaded target, or a target that is not a TLS server.
+    remediation:
+      - Retry with a longer --timeout to rule out a slow server.
+      - If the name resolves to more than one address, probe each one (dcert diagnose probes every address) to find the silent one.
+      - Check firewall rules and security groups on the path to the targets, in both directions.
+    references:
+      - https://www.rfc-editor.org/rfc/rfc8446#section-4.1.2
+
+  - id: tls.handshake.plaintext-backend
+    title: Port answered in plain text, not TLS
+    layer: tls_handshake
+    category: tls
+    weight: 0.85
+    signals:
+      - type: handshake_outcome
+        any_of: [not_tls]
+        required: true
+      - type: proxy_configured
+        value: false
+        required: true
+      - type: connect_override
+        value: true
+    root_cause: >
+      The server answered the ClientHello with plain text, so this port does
+      not speak TLS. The service may listen for plain HTTP here, or TLS may be
+      terminated earlier on the path with the address you dialled being behind
+      it.
+    remediation:
+      - Use http:// for this port, or the port that serves TLS.
+      - If you dialled a backend directly (--resolve or --connect-to), dial the TLS front end instead.
+    references:
+      - https://www.rfc-editor.org/rfc/rfc8446#section-5
+
+  - id: tls.handshake.no-certificate-for-sni
+    title: Server refused the name before ServerHello
+    layer: tls_handshake
+    category: tls
+    weight: 0.85
+    signals:
+      - type: handshake_outcome
+        any_of: [alert_received]
+        required: true
+      - type: error
+        pattern: '(?i)TLS alert (40|80) \(\w+\) before ServerHello'
+        required: true
+      - type: client_cert_requested
+        negate: true
+        required: true
+    root_cause: >
+      The server sent a fatal alert before its ServerHello. A gateway that
+      routes by SNI does this when it has no certificate or route for the
+      requested name.
+    remediation:
+      - Check the SNI value (see --sni) is a hostname the server or gateway is configured for.
+      - Add the hostname to the gateway's host list with a certificate that covers it.
+    references:
+      - https://www.rfc-editor.org/rfc/rfc8446#section-6
       - https://www.rfc-editor.org/rfc/rfc6066#section-3
 
   - id: tls.handshake.default-cloudfront-cert

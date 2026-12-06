@@ -227,11 +227,14 @@ pub fn dcert_long_version() -> &'static str {
     use std::sync::OnceLock;
     static LONG_VER: OnceLock<String> = OnceLock::new();
     let s = LONG_VER.get_or_init(|| {
+        // OPENSSLDIR is where the linked OpenSSL looks for openssl.cnf; on
+        // Windows it comes from the registry (OSSL_WINCTX=dcert).
         format!(
-            "{}\n{}\n{}",
+            "{}\n{}\n{}\n{}",
             dcert_version(),
             DCERT_DESCRIPTION,
-            crate::keyex::openssl_summary()
+            crate::keyex::openssl_summary(),
+            openssl::version::dir()
         )
     });
     s.as_str()
@@ -615,6 +618,12 @@ pub struct CheckArgs {
     /// Skip the CloudFront and proxy diagnostics pass
     #[arg(long)]
     pub no_diagnose: bool,
+
+    /// `diagnose` only: probe N times (per address when the name resolves to
+    /// several) and show how the outcomes are distributed (1 to 20)
+    #[arg(long, value_name = "N", default_value_t = 1,
+          value_parser = clap::value_parser!(u64).range(crate::limits::REPEAT_RANGE))]
+    pub repeat: u64,
 
     /// Set by `dcert diagnose`: print only the diagnosis.
     #[arg(skip)]

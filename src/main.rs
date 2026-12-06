@@ -225,6 +225,7 @@ fn run_check_with_stdin(mut args: CheckArgs, pre_read_stdin: Option<String>) -> 
         proxy: Some(proxy_config),
         client_cert_supplied: args.client_cert.is_some() || args.pkcs12.is_some(),
         sni_overridden: args.tls.sni.is_some(),
+        overrides: Some(&probe_opts.connect_overrides),
     };
     let ctx = CheckContext {
         args: &args,
@@ -276,6 +277,11 @@ fn run_check_with_stdin(mut args: CheckArgs, pre_read_stdin: Option<String>) -> 
 
                 output_results(result, args.format, &args.http_protocol, targets.len() > 1)?;
             }
+            if !args.diagnose_only {
+                for failure in &pass.failures {
+                    print_structured(args.format, failure, || {})?;
+                }
+            }
 
             sleep_while_running(Duration::from_secs(interval));
         }
@@ -289,6 +295,7 @@ fn run_check_with_stdin(mut args: CheckArgs, pre_read_stdin: Option<String>) -> 
     let CheckPass {
         results: mut all_results,
         diagnose_outputs,
+        failures,
         mut exit_code,
     } = run_once(&ctx, &targets);
 
@@ -326,14 +333,25 @@ fn run_check_with_stdin(mut args: CheckArgs, pre_read_stdin: Option<String>) -> 
 
     // Several targets in JSON or YAML: one document keyed by target.
     if multi_target && !matches!(args.format, OutputFormat::Pretty) {
-        let map: std::collections::BTreeMap<&str, StructuredOutput> = all_results
+        let mut map: std::collections::BTreeMap<&str, TargetDocument<'_>> = all_results
             .iter()
-            .map(|r| (r.target.as_str(), StructuredOutput::from(r)))
+            .map(|r| {
+                (
+                    r.target.as_str(),
+                    TargetDocument::Ok(Box::new(StructuredOutput::from(r))),
+                )
+            })
             .collect();
+        for f in &failures {
+            map.insert(f.target.as_str(), TargetDocument::Failed(f));
+        }
         print_structured(args.format, &map, || {})?;
     } else {
         for result in &all_results {
             output_results(result, args.format, &args.http_protocol, multi_target)?;
+        }
+        for failure in &failures {
+            print_structured(args.format, failure, || {})?;
         }
     }
 
@@ -1652,6 +1670,10 @@ struct DiagnoseOutput {
     target: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    /// The structured form of `error` (`class`, `message`, `tcp`, `tls`,
+    /// `openssl`) when the probe failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     http_status: Option<u16>,
     diagnosis: Vec<diagnose::Diagnosis>,
@@ -1668,6 +1690,15 @@ struct DiagnoseOutput {
     body_excerpt: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     body_truncated: bool,
+    /// Follow-up probes: one per address and attempt (see `--repeat`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    probes: Vec<dcert::handshake::ProbeRecord>,
+    /// How many follow-up probes ended in each outcome.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    outcomes: std::collections::BTreeMap<String, usize>,
+    /// Set when probes pinned to different addresses disagree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    address_split: Option<String>,
 }
 
 /// Everything one pass over the targets needs, built once per run.
@@ -1687,7 +1718,124 @@ struct CheckContext<'a> {
 struct CheckPass {
     results: Vec<TargetResult>,
     diagnose_outputs: Vec<DiagnoseOutput>,
+    /// Targets that failed outright, printed on stdout for JSON and YAML.
+    failures: Vec<FailureOutput>,
     exit_code: i32,
+}
+
+/// A target that failed outright: what `--format json` or `yaml` prints in
+/// place of the certificate record.
+#[derive(Debug, serde::Serialize)]
+struct FailureOutput {
+    target: String,
+    error: serde_json::Value,
+    diagnosis: Vec<diagnose::Diagnosis>,
+}
+
+/// The `error` object of a failure record: a classified handshake failure
+/// (`class`, `message`, `tcp`, `tls`, `sni`, `openssl`), or `class` `other`
+/// and the message.
+fn error_object(e: &anyhow::Error) -> serde_json::Value {
+    if let Some(h) = e.downcast_ref::<dcert::handshake::HandshakeFailureError>()
+        && let Ok(v) = serde_json::to_value(h)
+    {
+        return v;
+    }
+    serde_json::json!({ "class": "other", "message": format!("{e:#}") })
+}
+
+/// One document per target in JSON or YAML: the record, or the failure.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum TargetDocument<'a> {
+    Ok(Box<StructuredOutput>),
+    Failed(&'a FailureOutput),
+}
+
+/// The addresses to probe one by one: those of a multi address `--resolve`,
+/// or what the name resolves to. Empty when a proxy dials for us (it
+/// resolves the name itself) or a `--connect-to` names a host.
+fn probe_addresses(target: &str, probe_opts: &ProbeOptions<'_>) -> Vec<std::net::IpAddr> {
+    let host = diagnose::target_host(target);
+    let port = diagnose::target_port(target);
+    let mut addrs: Vec<std::net::IpAddr> = match probe_opts.connect_overrides.lookup(&host, port) {
+        Some(o) => o.targets.iter().filter_map(|a| a.parse().ok()).collect(),
+        None => {
+            let proxied = probe_opts.proxy.get_proxy_url("https").is_some() && !probe_opts.proxy.should_bypass(&host);
+            if proxied {
+                return Vec::new();
+            }
+            use std::net::ToSocketAddrs;
+            (host.as_str(), port)
+                .to_socket_addrs()
+                .map(|it| it.map(|a| a.ip()).collect())
+                .unwrap_or_default()
+        }
+    };
+    let mut seen = std::collections::HashSet::new();
+    addrs.retain(|a| seen.insert(*a));
+    addrs.truncate(dcert::limits::MAX_PROBE_ADDRESSES);
+    addrs
+}
+
+/// `dcert diagnose` follow-up probes: after a handshake failure, each address
+/// of a name that resolves to several; with `--repeat N`, N attempts (per
+/// address). Empty when neither applies.
+fn follow_up_probes(
+    ctx: &CheckContext<'_>,
+    target: &str,
+    failure_class: Option<&str>,
+) -> Vec<dcert::handshake::ProbeRecord> {
+    let CheckContext {
+        args,
+        probe_opts,
+        public_roots,
+        body,
+        stdin_pem,
+        ..
+    } = *ctx;
+    let handshake_failed = failure_class.is_some_and(|c| c != "other");
+    let addrs = if handshake_failed && target != "-" {
+        probe_addresses(target, probe_opts)
+    } else {
+        Vec::new()
+    };
+    let repeat = u32::try_from(args.repeat).unwrap_or(1).max(1);
+    if addrs.len() < 2 && repeat < 2 {
+        return Vec::new();
+    }
+    let host = diagnose::target_host(target);
+    let port = diagnose::target_port(target);
+    let pinned: Vec<(Option<String>, Option<ProbeOptions<'_>>)> = if addrs.len() >= 2 {
+        addrs
+            .iter()
+            .filter_map(|ip| {
+                let literal = match ip {
+                    std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+                    std::net::IpAddr::V4(v4) => v4.to_string(),
+                };
+                let entry = dcert::connect::parse_resolve(&format!("{host}:{port}:{literal}")).ok()?;
+                Some((Some(ip.to_string()), Some(probe_opts.with_connect_override(entry))))
+            })
+            .collect()
+    } else {
+        vec![(None, None)]
+    };
+    let mut records = Vec::new();
+    for (address, opts) in &pinned {
+        let opts = opts.as_ref().unwrap_or(probe_opts);
+        for attempt in 1..=repeat {
+            let started = std::time::Instant::now();
+            let result = process_target(target, args, opts, public_roots, body, stdin_pem);
+            records.push(dcert::handshake::ProbeRecord::from_result(
+                address.clone(),
+                attempt,
+                &result,
+                started.elapsed().as_millis(),
+            ));
+        }
+    }
+    records
 }
 
 /// Probe and diagnose every target once. A normal run calls it once; watch
@@ -1706,6 +1854,8 @@ fn run_once(ctx: &CheckContext<'_>, targets: &[String]) -> CheckPass {
     let mut exit_code = exit_code::SUCCESS;
     let mut all_results: Vec<TargetResult> = Vec::new();
     let mut diagnose_outputs: Vec<DiagnoseOutput> = Vec::new();
+    let mut failures: Vec<FailureOutput> = Vec::new();
+    let pretty = matches!(args.format, OutputFormat::Pretty);
 
     for target in targets {
         match process_target(target, args, probe_opts, public_roots, body, stdin_pem) {
@@ -1736,6 +1886,7 @@ fn run_once(ctx: &CheckContext<'_>, targets: &[String]) -> CheckPass {
                 if args.diagnose_only {
                     diagnose_outputs.push(DiagnoseOutput {
                         target: target.clone(),
+                        failure: None,
                         error: None,
                         http_status: result
                             .conn_info
@@ -1747,6 +1898,9 @@ fn run_once(ctx: &CheckContext<'_>, targets: &[String]) -> CheckPass {
                         context: result.context.clone(),
                         body_excerpt: result.conn_info.as_ref().and_then(|c| c.http_body_excerpt.clone()),
                         body_truncated: result.conn_info.as_ref().is_some_and(|c| c.http_body_truncated),
+                        probes: Vec::new(),
+                        outcomes: Default::default(),
+                        address_split: None,
                     });
                 }
                 // Promote to CLIENT_CERT_ERROR when the server demanded an mTLS
@@ -1766,21 +1920,37 @@ fn run_once(ctx: &CheckContext<'_>, targets: &[String]) -> CheckPass {
                 all_results.push(result);
             }
             Err(e) => {
-                eprintln!(
-                    "{} {}: {}",
-                    "Error:".red().bold(),
-                    target,
-                    dcert::debug::display_safe(&e.to_string())
-                );
+                // JSON and YAML carry the failure on stdout; stderr keeps the
+                // human readable line for pretty output only.
+                if pretty || args.diagnose_only {
+                    eprintln!(
+                        "{} {}: {}",
+                        "Error:".red().bold(),
+                        target,
+                        dcert::debug::display_safe(&e.to_string())
+                    );
+                    if let Some(h) = e.downcast_ref::<dcert::handshake::HandshakeFailureError>() {
+                        for line in h.detail_lines(args.debug) {
+                            eprintln!("  {}", dcert::debug::display_safe(&line));
+                        }
+                    }
+                }
                 if exit_code < exit_code::ERROR {
                     exit_code = exit_code::ERROR;
                 }
+                let mut failure = FailureOutput {
+                    target: target.clone(),
+                    error: error_object(&e),
+                    diagnosis: Vec::new(),
+                };
                 if let Some(kb) = kb {
                     let evidence = diagnose::Evidence::from_error(target, probe, &e);
                     let report = diagnose::diagnose(kb, &evidence);
+                    failure.diagnosis = report.findings.clone();
                     if args.diagnose_only {
                         diagnose_outputs.push(DiagnoseOutput {
                             target: target.clone(),
+                            failure: Some(failure.error.clone()),
                             error: Some(format!("{e:#}")),
                             http_status: None,
                             diagnosis: report.findings,
@@ -1789,8 +1959,11 @@ fn run_once(ctx: &CheckContext<'_>, targets: &[String]) -> CheckPass {
                             // A probe that failed outright never read a body.
                             body_excerpt: None,
                             body_truncated: false,
+                            probes: Vec::new(),
+                            outcomes: Default::default(),
+                            address_split: None,
                         });
-                    } else if !report.findings.is_empty() && matches!(args.format, OutputFormat::Pretty) {
+                    } else if !report.findings.is_empty() && pretty {
                         // Failed probes have no stdout record; keep the
                         // diagnosis next to the error on stderr.
                         let _ = output::render_diagnosis(
@@ -1801,15 +1974,56 @@ fn run_once(ctx: &CheckContext<'_>, targets: &[String]) -> CheckPass {
                         );
                     }
                 }
+                if !args.diagnose_only {
+                    failures.push(failure);
+                }
             }
+        }
+        if args.diagnose_only
+            && let Some(last) = diagnose_outputs.last_mut()
+            && last.target == *target
+        {
+            let class = last.failure.as_ref().and_then(|f| f["class"].as_str());
+            last.probes = follow_up_probes(ctx, target, class);
+            last.outcomes = dcert::handshake::outcome_counts(&last.probes);
+            last.address_split = dcert::handshake::address_split(&last.probes);
         }
     }
 
     CheckPass {
         results: all_results,
         diagnose_outputs,
+        failures,
         exit_code,
     }
+}
+
+/// The follow-up probes as a table, then the outcome distribution.
+fn print_probe_table(item: &DiagnoseOutput) {
+    println!("{}", "Probes:".bold());
+    println!(
+        "  {:<40} {:>3}  {:<28} {:>8} {:>8}",
+        "ADDRESS", "#", "OUTCOME", "BYTES IN", "TIME"
+    );
+    for r in &item.probes {
+        println!(
+            "  {:<40} {:>3}  {:<28} {:>8} {:>6}ms",
+            r.address.as_deref().unwrap_or("(as resolved)"),
+            r.attempt,
+            r.outcome,
+            r.bytes_received
+                .map(|b| b.to_string())
+                .unwrap_or_else(|| "-".to_string()),
+            r.elapsed_ms
+        );
+    }
+    let total = item.probes.len();
+    let dist: Vec<String> = item.outcomes.iter().map(|(o, n)| format!("{o} {n}/{total}")).collect();
+    println!("Outcomes: {}", dist.join(", "));
+    if let Some(split) = &item.address_split {
+        println!("{}", split.yellow());
+    }
+    println!();
 }
 
 fn print_diagnose_output_pretty(items: &[DiagnoseOutput]) {
@@ -1821,6 +2035,9 @@ fn print_diagnose_output_pretty(items: &[DiagnoseOutput]) {
             println!("Probe completed: HTTP {s}");
         } else {
             println!("Probe completed");
+        }
+        if !item.probes.is_empty() {
+            print_probe_table(item);
         }
         if item.diagnosis.is_empty() {
             println!("No knowledge base entry matched. Re-run with --debug for the raw exchange.");
