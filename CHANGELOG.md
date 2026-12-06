@@ -10,6 +10,12 @@ nothing (documentation, plans) do not cut a release and wait under
 
 ## Unreleased
 
+### Changed
+
+- Root stores refreshed from CCADB: Chrome no longer trusts Buypass Class 2 and Class 3
+  Root CA, Certigna Root CA, Certum Trusted Network CA 2 and HiPKI Root CA - G1, so
+  `root_trust.root_stores` no longer lists `chrome` for them.
+
 ## 4.0.15 (2026-12-06)
 
 ### Added

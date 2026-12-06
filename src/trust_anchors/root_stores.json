@@ -194,7 +194,6 @@
    "owner": "Asseco Data Systems S.A.",
    "stores": [
     "mozilla",
-    "chrome",
     "apple",
     "microsoft"
    ]
@@ -318,15 +317,9 @@
    "name": "Buypass Class 2 Root CA",
    "owner": "Buypass",
    "stores": [
-    "chrome",
     "apple",
     "microsoft"
-   ],
-   "limits": {
-    "chrome": {
-     "distrust_after_unix": 1761955199
-    }
-   }
+   ]
   },
   {
    "sha256": "EDF7EBBCA27A2A384D387B7D4010C666E2EDB4843E4C29B4AE1D5B9332E6B24D",
@@ -334,15 +327,9 @@
    "name": "Buypass Class 3 Root CA",
    "owner": "Buypass",
    "stores": [
-    "chrome",
     "apple",
     "microsoft"
-   ],
-   "limits": {
-    "chrome": {
-     "distrust_after_unix": 1761955199
-    }
-   }
+   ]
   },
   {
    "sha256": "B4585F22E4AC756A4E8612A1361C5D9D031A93FD84FEBB778FA3068B0FC42DC2",
@@ -382,14 +369,8 @@
    "name": "Certigna Root CA",
    "owner": "Certigna",
    "stores": [
-    "chrome",
     "microsoft"
-   ],
-   "limits": {
-    "chrome": {
-     "distrust_after_unix": 1781481599
-    }
-   }
+   ]
   },
   {
    "sha256": "5CC3D78E4E1D5E45547A04E6873E64F90CF9536D1CCC2EF800F355C4C5FD70FD",
@@ -415,15 +396,9 @@
    "owner": "Chunghwa Telecom",
    "stores": [
     "mozilla",
-    "chrome",
     "apple",
     "microsoft"
-   ],
-   "limits": {
-    "chrome": {
-     "distrust_after_unix": 1754006399
-    }
-   }
+   ]
   },
   {
    "sha256": "C0A6F4DC63A24BFDCF54EF2A6A082A0A72DE35803E2FF5FF527AE5D87206DFD5",
@@ -1324,7 +1299,7 @@
    "sha256": "1CF341AE35341AC3AE1DC68D5B10DC0C9DC1307656F75FD92CA2C68489D52E9A",
    "spki_sha256": "2BBD5357548A6F4BB963DC1E0F9AF986C6528EF951FA2213123CDCE64823C921",
    "name": "MOIS SSL Root CA",
-   "owner": "Government of Korea, KLID",
+   "owner": "Government of Korea",
    "stores": [
     "microsoft"
    ]
