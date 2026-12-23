@@ -3263,3 +3263,63 @@ fn unset_values_take_documented_defaults() {
     assert_eq!(settings.jwks_max_stale, Duration::from_secs(86_400));
     assert!(!settings.allow_insecure && !settings.behind_tls);
 }
+
+#[test]
+fn child_environment_rules() {
+    for name in ["VAULT_TOKEN", "VAULT_ADDR", "vault_token"] {
+        assert!(child_env_denied(name, "check"), "{name}");
+        assert!(!child_env_denied(name, "vault"), "{name}");
+    }
+    for subcommand in ["check", "vault"] {
+        assert!(child_env_denied("DCERT_MCP_AUTH_TOKEN", subcommand));
+        assert!(!child_env_denied("HTTPS_PROXY", subcommand));
+        assert!(!child_env_denied("SSL_CERT_FILE", subcommand));
+    }
+}
+
+/// What a child running `subcommand` sees when the server holds Vault settings.
+#[cfg(unix)]
+async fn child_environment(subcommand: &str, env_vars: &[(&str, &str)]) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("fake-dcert");
+    std::fs::write(&script, "#!/bin/sh\nenv\n").expect("write script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let mut config = test_config(script);
+    config.subprocess_timeout = Duration::from_secs(5);
+    let mut env = EnvGuard::unset_all(&["DCERT_MCP_FILE_ROOT"]);
+    env.set("VAULT_TOKEN", "server-vault-token");
+    env.set("VAULT_ADDR", "https://vault.example.com");
+    let mut child = spawn_dcert(&config, &[subcommand], env_vars).expect("spawn the stub");
+    let (stdout, _stderr, code) = run_child_with_timeout(&mut child, &config).await.expect("run");
+    assert_eq!(code, 0);
+    stdout
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn check_child_does_not_inherit_vault_token() {
+    for subcommand in ["check", "tls-scan"] {
+        let env = child_environment(subcommand, &[]).await;
+        // The message does not echo the environment, which holds secrets.
+        assert!(
+            !env.contains("VAULT_"),
+            "a Vault variable reached the {subcommand} child"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn vault_child_still_inherits_vault_addr() {
+    let env = child_environment("vault", &[]).await;
+    assert!(env.contains("VAULT_ADDR=https://vault.example.com\n"));
+    assert!(env.contains("VAULT_TOKEN=server-vault-token\n"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_per_call_vault_token_replaces_the_inherited_one() {
+    let env = child_environment("vault", &[("VAULT_TOKEN", "caller-token")]).await;
+    assert!(env.contains("VAULT_TOKEN=caller-token\n") && !env.contains("server-vault-token"));
+}

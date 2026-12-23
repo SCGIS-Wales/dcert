@@ -10,6 +10,11 @@ nothing (documentation, plans) do not cut a release and wait under
 
 ## Unreleased
 
+### Security
+
+- `dcert-mcp` passes `VAULT_*` variables, including `VAULT_TOKEN`, only to `dcert vault`
+  children. A child that probes an endpoint no longer inherits them.
+
 ## 4.0.20 (2026-12-23)
 
 ### Security
