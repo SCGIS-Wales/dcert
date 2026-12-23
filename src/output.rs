@@ -1307,15 +1307,16 @@ mod tests {
     #[test]
     fn test_expiry_warn_no_warning_for_distant_expiry() {
         let infos = parse_cert_infos_from_pem(VALID_PEM, &default_opts()).unwrap();
-        // cert expires in ~1 year, warning for 7 days should not trigger
+        // The certificate expires in 2049.
         let code = check_expiry_warnings(&infos, 7);
         assert_eq!(code, 0, "no warning should be triggered for distant expiry");
     }
 
     #[test]
     fn test_expiry_warn_warning_for_large_horizon() {
-        let infos = parse_cert_infos_from_pem(VALID_PEM, &default_opts()).unwrap();
-        // cert expires in ~1 year, warning for 400 days should trigger
+        // Generated for 90 days, so the test does not depend on the date.
+        let pem = String::from_utf8(crate::testutil::fixture_pair().cert.to_pem().unwrap()).unwrap();
+        let infos = parse_cert_infos_from_pem(&pem, &default_opts()).unwrap();
         let code = check_expiry_warnings(&infos, 400);
         assert_eq!(code, 1, "warning should be triggered for large horizon");
     }

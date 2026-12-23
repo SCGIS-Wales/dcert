@@ -35,7 +35,8 @@ openssl = "0.10"
 # Direct dependency so Cargo exposes openssl-sys's `links` metadata
 # (DEP_OPENSSL_VERSION_NUMBER) to build.rs, and for the one FFI call the safe
 # crate does not wrap yet (the negotiated TLS group name).
-openssl-sys = "0.9"
+# 0.9.119 is the first release whose vendored build is a supported OpenSSL (4.0).
+openssl-sys = "0.9.119"
 foreign-types = "0.3"
 pem = "4.0"
 serde_norway = "0.9"
@@ -118,7 +119,7 @@ xlsx = ["dep:rust_xlsxwriter"]
 # Build and statically link OpenSSL from source (openssl-src) instead of the
 # system library. Useful on hosts whose OpenSSL predates 3.5 (no ML-KEM) or
 # where no development headers are installed. Requires Perl (and NASM on
-# Windows). Enabled on Windows automatically through the target dependency.
+# Windows). No release artefact uses it.
 vendored = ["openssl/vendored"]
 
 # The OS trust store for the HTTP client where OpenSSL cannot read it (the

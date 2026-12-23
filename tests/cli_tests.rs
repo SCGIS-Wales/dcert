@@ -370,7 +370,9 @@ fn test_expiry_warn_no_warning() {
 
 #[test]
 fn test_expiry_warn_triggers() {
-    let pem_path = test_data("valid.pem");
+    // Generated for 90 days, so the test does not depend on the date.
+    let fixtures = verify_key_dir();
+    let pem_path = fixtures.path().join("server.crt");
     let output = dcert_bin()
         .arg(pem_path.to_str().unwrap())
         .arg("--expiry-warn")

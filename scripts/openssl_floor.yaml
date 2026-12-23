@@ -37,15 +37,6 @@ windows_source:
 # owner, a reason and an `expires` date no more than 30 days ahead; the check
 # fails once the date has passed. Every shipped artefact links a supported
 # branch (Windows 3.5 built from source, macOS Homebrew, Linux the
-# distribution's libssl). The one exception is the opt-in `vendored` Cargo
-# feature, which builds no release artefact.
-exceptions:
-  # OpenSSL 3.6 left support (it is absent from the release strategy page,
-  # read 2026-12-06, and from the 1 December 2026 releases). openssl-src ships
-  # 4.0 as 400.x, but openssl-sys 0.9.118 still requires openssl-src ^300, so
-  # the vendored feature cannot move until openssl-sys does. Renew or remove
-  # by the date below.
-  - branch: "3.6"
-    owner: api-py
-    reason: "vendored feature only: openssl-sys 0.9.118 requires openssl-src ^300, whose newest is 3.6.3"
-    expires: 2027-01-05
+# distribution's libssl), and so does the opt-in `vendored` Cargo feature
+# (4.0 from openssl-src). None is needed today.
+exceptions: []
