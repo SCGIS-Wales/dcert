@@ -55,18 +55,6 @@ const MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 /// misbehaving or impersonated provider from exhausting memory.
 const MAX_IDP_RESPONSE_BYTES: usize = 1024 * 1024;
 
-/// How long fetched JWKS keys stay cached, from `DCERT_MCP_JWKS_TTL`
-/// (seconds, default one hour).
-fn jwks_ttl() -> Duration {
-    Duration::from_secs(
-        std::env::var("DCERT_MCP_JWKS_TTL")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|v| *v > 0)
-            .unwrap_or(3600),
-    )
-}
-
 impl OidcConfig {
     /// Validates that required configuration fields are set.
     pub fn validate(&self) -> Result<(), String> {
@@ -107,20 +95,6 @@ fn same_origin(a: &str, b: &str) -> bool {
         (Ok(a), Ok(b)) => a.origin() == b.origin(),
         _ => false,
     }
-}
-
-/// Longest a cached signing key may be served past its TTL while the
-/// identity provider cannot be reached, from `DCERT_MCP_JWKS_MAX_STALE`
-/// (seconds, default 24 hours). Beyond it every token fails, so a key the
-/// provider has withdrawn cannot be honoured indefinitely during an outage.
-fn jwks_max_stale() -> Duration {
-    Duration::from_secs(
-        std::env::var("DCERT_MCP_JWKS_MAX_STALE")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|v| *v > 0)
-            .unwrap_or(24 * 3600),
-    )
 }
 
 /// Token types that mark an OAuth 2.0 access token (RFC 9068).
@@ -195,8 +169,11 @@ fn same_origin_redirect_policy(limit: usize) -> reqwest::redirect::Policy {
 }
 
 impl OidcValidator {
-    /// Creates a new OIDC token validator.
-    pub fn new(config: OidcConfig) -> Result<Self, String> {
+    /// Creates a new OIDC token validator. Fetched keys stay cached for
+    /// `jwks_ttl`, and may be served for `jwks_max_stale` longer while the
+    /// identity provider cannot be reached. Beyond that every token fails, so
+    /// a key the provider has withdrawn is not honoured for ever.
+    pub fn new(config: OidcConfig, jwks_ttl: Duration, jwks_max_stale: Duration) -> Result<Self, String> {
         config.validate()?;
         let http_client = Client::builder()
             .timeout(Duration::from_secs(10))
@@ -209,7 +186,7 @@ impl OidcValidator {
         Ok(Self {
             config,
             http_client,
-            jwks_cache: Arc::new(RwLock::new(JwksCache::new())),
+            jwks_cache: Arc::new(RwLock::new(JwksCache::new(jwks_ttl, jwks_max_stale))),
         })
     }
 
@@ -302,10 +279,7 @@ impl OidcValidator {
     /// interval so an outage is visible without flooding the log.
     async fn stale_signing_key(&self, kid: &str, alg: Algorithm, reason: &str) -> Option<DecodingKey> {
         let mut cache = self.jwks_cache.write().await;
-        if cache
-            .fetched
-            .is_none_or(|t| t.elapsed() >= cache.ttl + jwks_max_stale())
-        {
+        if cache.fetched.is_none_or(|t| t.elapsed() >= cache.ttl + cache.max_stale) {
             warn!(
                 kid = kid,
                 reason = reason,
@@ -578,16 +552,18 @@ struct JwksCache {
     /// is written once per interval rather than once per token.
     stale_warned: Option<Instant>,
     ttl: Duration,
+    max_stale: Duration,
 }
 
 impl JwksCache {
-    fn new() -> Self {
+    fn new(ttl: Duration, max_stale: Duration) -> Self {
         Self {
             keys: HashMap::new(),
             fetched: None,
             last_attempt: None,
             stale_warned: None,
-            ttl: jwks_ttl(),
+            ttl,
+            max_stale,
         }
     }
 
@@ -774,16 +750,23 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    const TTL: Duration = Duration::from_secs(3600);
+    const MAX_STALE: Duration = Duration::from_secs(24 * 3600);
+
+    fn test_cache() -> JwksCache {
+        JwksCache::new(TTL, MAX_STALE)
+    }
+
     fn test_validator() -> OidcValidator {
-        OidcValidator::new(OidcConfig {
+        let config = OidcConfig {
             issuer_url: "https://issuer.example.com".to_string(),
             audience: "api://test".to_string(),
             jwks_url: None,
             required_scopes: vec![],
             required_roles: vec![],
             allowed_client_ids: vec![],
-        })
-        .expect("validator")
+        };
+        OidcValidator::new(config, TTL, MAX_STALE).expect("validator")
     }
 
     /// A validator whose JWKS URL is fixed and whose client ignores any proxy
@@ -803,7 +786,7 @@ mod tests {
                 .timeout(Duration::from_secs(10))
                 .build()
                 .expect("client"),
-            jwks_cache: Arc::new(RwLock::new(JwksCache::new())),
+            jwks_cache: Arc::new(RwLock::new(test_cache())),
         }
     }
 
@@ -922,7 +905,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_stale_key_warning_is_written_once_per_interval() {
-        let mut cache = JwksCache::new();
+        let mut cache = test_cache();
         cache.ttl = Duration::from_millis(20);
         assert!(cache.should_warn_stale());
         assert!(!cache.should_warn_stale());
@@ -1113,13 +1096,13 @@ mod tests {
 
     #[test]
     fn test_jwks_cache_expired_when_empty() {
-        let cache = JwksCache::new();
+        let cache = test_cache();
         assert!(cache.is_expired());
     }
 
     #[test]
     fn test_jwks_cache_not_expired_after_update() {
-        let mut cache = JwksCache::new();
+        let mut cache = test_cache();
         cache.update(HashMap::new());
         assert!(!cache.is_expired());
     }
@@ -1162,7 +1145,7 @@ mod tests {
                 .timeout(Duration::from_secs(10))
                 .build()
                 .expect("client"),
-            jwks_cache: Arc::new(RwLock::new(JwksCache::new())),
+            jwks_cache: Arc::new(RwLock::new(test_cache())),
         }
     }
 
@@ -1271,7 +1254,7 @@ mod tests {
         };
         assert!(p256.fits(Algorithm::ES256));
         assert!(!p256.fits(Algorithm::ES384) && !p256.fits(Algorithm::RS256));
-        let mut cache = JwksCache::new();
+        let mut cache = test_cache();
         cache.update(HashMap::from([("k".to_string(), rsa_cached_key())]));
         assert!(cache.get_key("k", Algorithm::ES256).is_none());
         assert!(cache.get_key("k", Algorithm::RS256).is_some());

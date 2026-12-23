@@ -9,28 +9,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::config::{AuthFailureLimitConfig, McpConfig, check_static_token, log_startup_diagnostics};
+use crate::config::{AuthFailureLimitConfig, HttpSettings, McpConfig, check_static_token, log_startup_diagnostics};
 use crate::security;
 use crate::tools::DcertMcpServer;
-
-/// Default limit on concurrent in-flight HTTP requests.
-const DEFAULT_MAX_CONCURRENT_REQUESTS: usize = 64;
-
-/// Default wall-clock limit for a single HTTP request.
-const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 120;
-
-/// Default maximum request body size (1 MiB). MCP requests are small; a large
-/// body is either a mistake or an attempt to exhaust memory.
-const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
-
-/// Read a positive integer from the environment, falling back to `default`.
-fn env_usize(name: &str, default: usize) -> usize {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .filter(|v| *v > 0)
-        .unwrap_or(default)
-}
 
 /// Parsed CORS origin policy derived from `DCERT_MCP_ALLOWED_ORIGINS`.
 #[derive(Debug, PartialEq, Eq)]
@@ -187,7 +168,7 @@ pub(crate) async fn addr_is_loopback_async(addr: &str) -> bool {
 /// validator that cannot be built is an error rather than OIDC quietly
 /// switched off: on a loopback bind behind a reverse proxy that would leave
 /// the server unauthenticated, or on a weaker static token, because of a typo.
-pub(crate) fn build_oidc_validator() -> Result<Option<security::oidc::OidcValidator>, String> {
+pub(crate) fn build_oidc_validator(settings: &HttpSettings) -> Result<Option<security::oidc::OidcValidator>, String> {
     let Some(issuer) = std::env::var("DCERT_MCP_OIDC_ISSUER").ok().filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
@@ -223,7 +204,7 @@ pub(crate) fn build_oidc_validator() -> Result<Option<security::oidc::OidcValida
         allowed_client_ids: csv("DCERT_MCP_ALLOWED_CLIENTS"),
     };
 
-    security::oidc::OidcValidator::new(config)
+    security::oidc::OidcValidator::new(config, settings.jwks_ttl, settings.jwks_max_stale)
         .map(Some)
         .map_err(|e| format!("refusing to start: cannot configure OIDC: {e}"))
 }
@@ -262,8 +243,10 @@ pub(crate) async fn run_http_mode(config: McpConfig, addr: &str) -> Result<(), B
 
     log_startup_diagnostics(&config);
 
+    let settings = HttpSettings::from_env().map_err(|e| format!("refusing to start: {e}"))?;
+
     // Build auth state from environment variables.
-    let oidc_validator = build_oidc_validator()?;
+    let oidc_validator = build_oidc_validator(&settings)?;
     let static_token = std::env::var("DCERT_MCP_AUTH_TOKEN").ok().filter(|s| !s.is_empty());
     if let Some(token) = &static_token {
         check_static_token(token).map_err(|e| format!("refusing to start: {e}"))?;
@@ -281,11 +264,7 @@ pub(crate) async fn run_http_mode(config: McpConfig, addr: &str) -> Result<(), B
     // Bearer tokens on a non loopback bind travel in plaintext unless TLS is
     // terminated in front of this server; the operator confirms that with
     // DCERT_MCP_BEHIND_TLS=1.
-    if bearer_needs_tls_warning(
-        auth_configured,
-        addr_is_loopback_async(addr).await,
-        std::env::var("DCERT_MCP_BEHIND_TLS").ok().as_deref(),
-    ) {
+    if bearer_needs_tls_warning(auth_configured, addr_is_loopback_async(addr).await, settings.behind_tls) {
         tracing::warn!(
             addr = addr,
             "bearer authentication on a non-loopback address: tokens travel in plaintext unless TLS is \
@@ -297,10 +276,7 @@ pub(crate) async fn run_http_mode(config: McpConfig, addr: &str) -> Result<(), B
     // Binding to a public or LAN address with no OIDC issuer and no static
     // token lets any host on the network drive an API that spawns subprocesses.
     if !auth_configured && !addr_is_loopback_async(addr).await {
-        let allow_insecure = std::env::var("DCERT_MCP_ALLOW_INSECURE")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
-        if !allow_insecure {
+        if !settings.allow_insecure {
             return Err(format!(
                 "refusing to start: HTTP mode has no authentication configured and would \
                  bind to a non-loopback address ({addr}). Configure DCERT_MCP_OIDC_ISSUER or \
@@ -315,16 +291,9 @@ pub(crate) async fn run_http_mode(config: McpConfig, addr: &str) -> Result<(), B
         );
     }
 
-    // Session cache for validated tokens. A zero TTL would expire every entry
-    // on its first read, so it falls back to the default like any other
-    // unusable value.
-    let session_ttl = std::env::var("DCERT_MCP_SESSION_TTL")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-        .filter(|v| *v > 0)
-        .unwrap_or(300);
+    // Session cache for validated tokens.
     let session_cache = Arc::new(SessionCache::new(SessionConfig {
-        inactivity_ttl: Duration::from_secs(session_ttl),
+        inactivity_ttl: settings.session_ttl,
         ..SessionConfig::default()
     }));
 
@@ -353,7 +322,7 @@ pub(crate) async fn run_http_mode(config: McpConfig, addr: &str) -> Result<(), B
 
     // One limit for the body, shared by the transport and by the middleware
     // that peeks at the tool name, so the two cannot disagree.
-    let max_body_bytes = env_usize("DCERT_MCP_MAX_BODY_BYTES", DEFAULT_MAX_BODY_BYTES);
+    let max_body_bytes = settings.max_body_bytes;
 
     let audit_logger = Arc::new(AuditLogger::new());
     let auth_state = Arc::new(AuthState {
@@ -417,15 +386,6 @@ pub(crate) async fn run_http_mode(config: McpConfig, addr: &str) -> Result<(), B
         transport_config,
     );
 
-    let max_concurrent = env_usize("DCERT_MCP_MAX_CONCURRENT_REQUESTS", DEFAULT_MAX_CONCURRENT_REQUESTS);
-    let request_timeout = Duration::from_secs(
-        std::env::var("DCERT_MCP_REQUEST_TIMEOUT")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|v| *v > 0)
-            .unwrap_or(DEFAULT_REQUEST_TIMEOUT_SECS),
-    );
-
     // Layer order matters, and the two wrappers order in opposite directions.
     //
     // `ServiceBuilder::layer` wraps outermost-FIRST, so on the MCP route the
@@ -454,22 +414,22 @@ pub(crate) async fn run_http_mode(config: McpConfig, addr: &str) -> Result<(), B
                         auth_failure_limit_middleware,
                     ))
                     .layer(axum::middleware::from_fn_with_state(auth_state, auth_middleware))
-                    .layer(tower::limit::GlobalConcurrencyLimitLayer::new(max_concurrent))
+                    .layer(tower::limit::GlobalConcurrencyLimitLayer::new(settings.max_concurrent))
                     .service(mcp_service),
             ),
         )
         .layer(build_cors_layer())
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             axum::http::StatusCode::GATEWAY_TIMEOUT,
-            request_timeout,
+            settings.request_timeout,
         ))
         .layer(tower_http::trace::TraceLayer::new_for_http());
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(
         addr = addr,
-        max_concurrent_requests = max_concurrent,
-        request_timeout_secs = request_timeout.as_secs(),
+        max_concurrent_requests = settings.max_concurrent,
+        request_timeout_secs = settings.request_timeout.as_secs(),
         "dcert-mcp HTTP server listening"
     );
 
@@ -570,7 +530,6 @@ pub(crate) async fn wait_for_shutdown_signal() {
 /// Whether to warn that bearer tokens would cross the network in plaintext:
 /// authentication is on, the bind is not loopback and the operator has not
 /// confirmed TLS termination in front of the server.
-pub(crate) fn bearer_needs_tls_warning(auth_configured: bool, loopback: bool, behind_tls: Option<&str>) -> bool {
-    let confirmed = behind_tls.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-    auth_configured && !loopback && !confirmed
+pub(crate) fn bearer_needs_tls_warning(auth_configured: bool, loopback: bool, behind_tls: bool) -> bool {
+    auth_configured && !loopback && !behind_tls
 }
