@@ -224,9 +224,7 @@ pub(crate) async fn run_http_mode(config: McpConfig, addr: &str) -> Result<(), B
         StreamableHttpService, session::local::LocalSessionManager, tower::StreamableHttpServerConfig,
     };
     use security::audit::AuditLogger;
-    use security::middleware::{
-        AuthFailureLimitState, AuthFailureLimiter, AuthState, auth_failure_limit_middleware, auth_middleware,
-    };
+    use security::middleware::{AuthFailureLimitState, AuthFailureLimiter, AuthState};
     use security::scope::ToolScopePolicy;
     use security::session::{SessionCache, SessionConfig};
 
@@ -244,6 +242,9 @@ pub(crate) async fn run_http_mode(config: McpConfig, addr: &str) -> Result<(), B
     log_startup_diagnostics(&config);
 
     let settings = HttpSettings::from_env().map_err(|e| format!("refusing to start: {e}"))?;
+    if let Some(warning) = settings.timeout_warning(config.subprocess_timeout) {
+        tracing::warn!("{warning}");
+    }
 
     // Build auth state from environment variables.
     let oidc_validator = build_oidc_validator(&settings)?;
@@ -386,38 +387,21 @@ pub(crate) async fn run_http_mode(config: McpConfig, addr: &str) -> Result<(), B
         transport_config,
     );
 
-    // Layer order matters, and the two wrappers order in opposite directions.
-    //
-    // `ServiceBuilder::layer` wraps outermost-FIRST, so on the MCP route the
-    // failure limiter runs first, then authentication, and only then is a
-    // concurrency permit taken: a request from a locked out address or with
-    // a bad token is rejected without occupying a slot, which is what stops
-    // an unauthenticated flood from filling the limit. The limit is scoped to
-    // `/mcp` so `/health` still answers a liveness probe while the tool API is
-    // saturated.
-    //
     // `Router::layer` wraps outermost-LAST, so the listed order runs bottom-up
-    // and the timeout ends up OUTSIDE the concurrency limit. That is the point
-    // of the split: tower's concurrency queue is unbounded, so a timeout
-    // nested inside it would only start once a permit was granted and a queued
+    // and the timeout ends up OUTSIDE the concurrency limit (see
+    // [`protect_mcp`]). That is the point of the split: a timeout nested
+    // inside it would only start once a permit was granted, and a queued
     // request would wait indefinitely instead of receiving the 504. CORS sits
     // below the timeout so preflights are answered before authentication can
     // reject them.
     let app = axum::Router::new()
         .route("/health", get(health_handler))
-        .nest_service(
-            "/mcp",
-            axum::routing::any_service(
-                tower::ServiceBuilder::new()
-                    .layer(axum::middleware::from_fn_with_state(
-                        failure_limit_state,
-                        auth_failure_limit_middleware,
-                    ))
-                    .layer(axum::middleware::from_fn_with_state(auth_state, auth_middleware))
-                    .layer(tower::limit::GlobalConcurrencyLimitLayer::new(settings.max_concurrent))
-                    .service(mcp_service),
-            ),
-        )
+        .merge(protect_mcp(
+            axum::Router::new().nest_service("/mcp", mcp_service),
+            failure_limit_state,
+            auth_state,
+            &settings,
+        ))
         .layer(build_cors_layer())
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             axum::http::StatusCode::GATEWAY_TIMEOUT,
@@ -429,6 +413,8 @@ pub(crate) async fn run_http_mode(config: McpConfig, addr: &str) -> Result<(), B
     tracing::info!(
         addr = addr,
         max_concurrent_requests = settings.max_concurrent,
+        max_queued_requests = settings.max_queue,
+        max_concurrent_per_client = settings.per_principal_concurrent,
         request_timeout_secs = settings.request_timeout.as_secs(),
         "dcert-mcp HTTP server listening"
     );
@@ -469,6 +455,36 @@ pub(crate) async fn run_http_mode(config: McpConfig, addr: &str) -> Result<(), B
 
     tracing::info!("dcert-mcp HTTP server stopped");
     Ok(())
+}
+
+/// Put authentication and the load limits in front of the MCP routes.
+///
+/// `ServiceBuilder::layer` wraps outermost-FIRST: the failure limiter runs
+/// first, then authentication, then the share of each client, then the
+/// bounded queue, and only then is a concurrency slot taken. A request from
+/// a locked out address or with a bad token is refused without occupying a
+/// slot, which is what stops an unauthenticated flood from filling the limits.
+/// They cover the MCP routes alone, so `/health` still answers a liveness
+/// probe while the tool API is saturated.
+pub(crate) fn protect_mcp(
+    routes: axum::Router,
+    failure_limit: Arc<security::middleware::AuthFailureLimitState>,
+    auth: Arc<security::middleware::AuthState>,
+    settings: &HttpSettings,
+) -> axum::Router {
+    use axum::middleware::from_fn_with_state;
+    use security::load::{Admission, PrincipalLimiter, fair_share_middleware, shed_load_middleware};
+    use security::middleware::{auth_failure_limit_middleware, auth_middleware};
+
+    let shares = Arc::new(PrincipalLimiter::new(settings.per_principal_concurrent));
+    let admission = Arc::new(Admission::new(settings.max_concurrent, settings.max_queue));
+    routes.layer(
+        tower::ServiceBuilder::new()
+            .layer(from_fn_with_state(failure_limit, auth_failure_limit_middleware))
+            .layer(from_fn_with_state(auth, auth_middleware))
+            .layer(from_fn_with_state(shares, fair_share_middleware))
+            .layer(from_fn_with_state(admission, shed_load_middleware)),
+    )
 }
 
 /// How long in-flight requests may run after a shutdown signal.

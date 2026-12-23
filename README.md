@@ -1779,6 +1779,8 @@ OIDC tokens are validated against JWKS (JSON Web Key Sets) with automatic key ro
 | `DCERT_MCP_ALLOW_NO_VERIFY` | Set to `1` to let `diagnose_endpoint` disable certificate verification (refused by default) |
 | `DCERT_MCP_BEHIND_TLS` | Set to `1` to confirm TLS terminates in front of a non loopback bind (silences the plaintext bearer warning) |
 | `DCERT_MCP_MAX_CONCURRENT_REQUESTS` | Concurrent in-flight HTTP requests (default: 64, range: 1 to 1024) |
+| `DCERT_MCP_MAX_QUEUED_REQUESTS` | Requests that may wait for a slot before a 503 is answered (default: 128, range: 0 to 4096) |
+| `DCERT_MCP_MAX_CONCURRENT_PER_CLIENT` | Requests one client may have in progress before a 429 is answered (default: 16, range: 0 to 1024; `0` disables). A client is the token subject with OIDC, else the client address (IPv6: per /64). Clients behind one reverse proxy share an address, so raise it there |
 | `DCERT_MCP_REQUEST_TIMEOUT` | Per-request timeout in seconds (default: 120, range: 1 to 3600) |
 | `DCERT_MCP_MAX_BODY_BYTES` | Maximum request body size (default: 1048576, range: 1024 to 16777216) |
 | `DCERT_MCP_AUTH_FAILURE_LIMIT` | Failed authentications per client address (IPv6: per /64) before a 429 is answered (default: 10; `0` disables) |

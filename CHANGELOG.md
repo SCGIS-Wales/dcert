@@ -18,11 +18,21 @@ nothing (documentation, plans) do not cut a release and wait under
   wrote the key to a temporary file.
 - `dcert vault list --export` refuses a symlink, a device or a FIFO as the output file.
 
+### Changed
+
+- `dcert-mcp` in HTTP mode answers `429` when one client has 16 requests in progress
+  (`DCERT_MCP_MAX_CONCURRENT_PER_CLIENT`) and `503` when 128 requests wait for a slot
+  (`DCERT_MCP_MAX_QUEUED_REQUESTS`), both with `Retry-After: 1`. Clients behind one reverse
+  proxy share an address when no OIDC issuer is set, so raise the first limit there. The
+  server warns at startup when the request timeout is below twice the subprocess timeout.
+
 ### Fixed
 
 - A DNS resolver that does not answer can no longer grow `dcert-mcp` by one thread for each
   request: after 16 waiting lookups the next one fails at once. A connection to a host with
   many addresses now ends within `--timeout`.
+- `dcert-mcp` checks the token before a request takes one of the concurrent request slots.
+  Before, requests without a valid token could fill the slots and delay other clients.
 
 ## 4.0.20 (2026-12-23)
 

@@ -6,8 +6,10 @@
 //! - Structured audit logging for security events
 //! - Per tool authorization scopes
 //! - Axum middleware for HTTP transport authentication
+//! - Load limits: a fair share per client and a bounded request queue
 
 pub mod audit;
+pub(crate) mod load;
 pub mod middleware;
 pub mod oidc;
 pub mod scope;
