@@ -18,6 +18,12 @@ nothing (documentation, plans) do not cut a release and wait under
   wrote the key to a temporary file.
 - `dcert vault list --export` refuses a symlink, a device or a FIFO as the output file.
 
+### Fixed
+
+- A DNS resolver that does not answer can no longer grow `dcert-mcp` by one thread for each
+  request: after 16 waiting lookups the next one fails at once. A connection to a host with
+  many addresses now ends within `--timeout`.
+
 ## 4.0.20 (2026-12-23)
 
 ### Security
