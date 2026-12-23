@@ -10,6 +10,8 @@ nothing (documentation, plans) do not cut a release and wait under
 
 ## Unreleased
 
+## 4.0.22 (2026-12-23)
+
 ### Changed
 
 - Root stores refreshed from CCADB: Apple no longer trusts emSign Root CA - G1 and emSign
