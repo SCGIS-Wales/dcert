@@ -168,9 +168,14 @@ Without `--with-executables-from dcert` (uv) or `--include-deps` (pipx), only `d
 Download from the [Releases](https://github.com/SCGIS-Wales/dcert/releases) page. Each release includes `dcert` (CLI) and `dcert-mcp` (MCP server). Prebuilt Linux binaries need glibc 2.34 or later and OpenSSL 3 (RHEL 9, Ubuntu 22.04, Debian 12).
 
 ```bash
-curl -L https://github.com/SCGIS-Wales/dcert/releases/latest/download/dcert-x86_64-unknown-linux-gnu.tar.gz | tar xz
-chmod +x dcert dcert-mcp
-sudo mv dcert dcert-mcp /usr/local/bin/
+# Download the archive for your platform
+curl -fsSLO https://github.com/SCGIS-Wales/dcert/releases/latest/download/dcert-x86_64-unknown-linux-gnu.tar.gz
+# Verify that this repository's release workflow built it (needs the GitHub CLI)
+gh attestation verify dcert-x86_64-unknown-linux-gnu.tar.gz --repo SCGIS-Wales/dcert
+# Extract the two binaries
+tar xzf dcert-x86_64-unknown-linux-gnu.tar.gz
+# Install them, then run dcert --version
+sudo install -m 0755 dcert dcert-mcp /usr/local/bin/
 ```
 
 ### Windows
@@ -198,6 +203,14 @@ docker run --rm -v "$PWD:/data" --entrypoint dcert ghcr.io/scgis-wales/dcert:mai
 
 # MCP server over stdio
 docker run --rm -i ghcr.io/scgis-wales/dcert:main
+```
+
+The image is signed. To verify it with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
+
+```bash
+cosign verify ghcr.io/scgis-wales/dcert:main \
+  --certificate-identity https://github.com/SCGIS-Wales/dcert/.github/workflows/ci.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 ### Build from source
@@ -757,6 +770,8 @@ Extract certificate, key, and CA chain from a PKCS12/PFX file into separate PEM 
 dcert convert pfx-to-pem server.pfx --password secret --output-dir ./certs
 # Produces: ./certs/cert.pem, ./certs/key.pem, ./certs/ca.pem (if CA certs present)
 ```
+
+In every `convert` command `-o` is short for `--output`, or for `--output-dir` in `pfx-to-pem`.
 
 #### pem-to-pfx
 

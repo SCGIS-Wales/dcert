@@ -221,13 +221,15 @@ Every release publishes `SHA256SUMS` over all assets and two CycloneDX SBOMs, on
 
 ```bash
 cosign verify ghcr.io/scgis-wales/dcert@<digest> \
-  --certificate-identity-regexp 'https://github.com/SCGIS-Wales/dcert/' \
+  --certificate-identity https://github.com/SCGIS-Wales/dcert/.github/workflows/ci.yml@refs/heads/main \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 All GitHub Actions are pinned to commit SHAs.
 
 ### Release publishing
+
+The jobs that tag a release, push the container image, write the GitHub release, update the Homebrew tap and push to Chocolatey run in the GitHub environment `release`. Secrets stored in that environment are not visible to any other job, and required reviewers can be added to it.
 
 Both PyPI projects are published from `.github/workflows/ci.yml` with PyPI trusted publishing (OIDC). No PyPI API token exists in the repository or its secrets.
 

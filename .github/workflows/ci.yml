@@ -847,6 +847,9 @@ jobs:
     name: Auto-tag release
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     needs: [ test, test-post-quantum, security-audit, msrv, cipher-table, tls-policy-catalogue ]
+    # `release` guards every job that holds a publishing secret or writes a
+    # release. The PyPI jobs keep the environment their trusted publisher names.
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1538,6 +1541,7 @@ jobs:
   docker:
     name: Build & Push Docker Image
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: [ auto-tag, build-linux, image-scan ]
@@ -1615,6 +1619,7 @@ jobs:
     name: Create Homebrew Formula
     if: needs.auto-tag.outputs.created == 'true'
     needs: [ auto-tag, build-linux, build-macos-intel, build-macos-arm ]
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1747,6 +1752,7 @@ jobs:
     name: Create GitHub Release
     if: needs.auto-tag.outputs.created == 'true'
     needs: [ auto-tag, test, security-audit, build-linux, build-macos-intel, build-macos-arm, build-windows, create-homebrew-formula, build-platform-wheels ]
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -1886,16 +1892,25 @@ jobs:
 
           \`\`\`bash
           # macOS (Intel)
-          curl -L https://github.com/${REPO}/releases/download/${TAG}/dcert-x86_64-apple-darwin.tar.gz | tar xz
-          chmod +x dcert dcert-mcp && sudo mv dcert dcert-mcp /usr/local/bin/
+          curl -fsSLO https://github.com/${REPO}/releases/download/${TAG}/dcert-x86_64-apple-darwin.tar.gz
+          # Verify the build provenance (needs the GitHub CLI)
+          gh attestation verify dcert-x86_64-apple-darwin.tar.gz --repo ${REPO}
+          tar xzf dcert-x86_64-apple-darwin.tar.gz
+          sudo install -m 0755 dcert dcert-mcp /usr/local/bin/
 
           # macOS (Apple Silicon)
-          curl -L https://github.com/${REPO}/releases/download/${TAG}/dcert-aarch64-apple-darwin.tar.gz | tar xz
-          chmod +x dcert dcert-mcp && sudo mv dcert dcert-mcp /usr/local/bin/
+          curl -fsSLO https://github.com/${REPO}/releases/download/${TAG}/dcert-aarch64-apple-darwin.tar.gz
+          # Verify the build provenance (needs the GitHub CLI)
+          gh attestation verify dcert-aarch64-apple-darwin.tar.gz --repo ${REPO}
+          tar xzf dcert-aarch64-apple-darwin.tar.gz
+          sudo install -m 0755 dcert dcert-mcp /usr/local/bin/
 
           # Linux (x86_64, glibc 2.34+)
-          curl -L https://github.com/${REPO}/releases/download/${TAG}/dcert-x86_64-unknown-linux-gnu.tar.gz | tar xz
-          chmod +x dcert dcert-mcp && sudo mv dcert dcert-mcp /usr/local/bin/
+          curl -fsSLO https://github.com/${REPO}/releases/download/${TAG}/dcert-x86_64-unknown-linux-gnu.tar.gz
+          # Verify the build provenance (needs the GitHub CLI)
+          gh attestation verify dcert-x86_64-unknown-linux-gnu.tar.gz --repo ${REPO}
+          tar xzf dcert-x86_64-unknown-linux-gnu.tar.gz
+          sudo install -m 0755 dcert dcert-mcp /usr/local/bin/
           \`\`\`
 
           ### Windows
@@ -1909,9 +1924,11 @@ jobs:
           Or download the prebuilt binaries (x86_64):
 
           \`\`\`powershell
-          # Extract dcert.exe and dcert-mcp.exe from the archive and add them to your PATH
-          curl -L -o dcert.zip https://github.com/${REPO}/releases/download/${TAG}/dcert-x86_64-pc-windows-msvc.zip
-          Expand-Archive dcert.zip -DestinationPath .
+          curl.exe -fsSLO https://github.com/${REPO}/releases/download/${TAG}/dcert-x86_64-pc-windows-msvc.zip
+          # Verify the build provenance (needs the GitHub CLI)
+          gh attestation verify dcert-x86_64-pc-windows-msvc.zip --repo ${REPO}
+          # Extract dcert.exe and dcert-mcp.exe, then add them to your PATH
+          Expand-Archive dcert-x86_64-pc-windows-msvc.zip -DestinationPath .
           \`\`\`
 
           ### Docker
@@ -1929,6 +1946,9 @@ jobs:
           \`\`\`bash
           sha256sum -c SHA256SUMS --ignore-missing
           gh attestation verify dcert-x86_64-unknown-linux-gnu.tar.gz --repo ${REPO}
+          cosign verify ghcr.io/${IMAGE_REPO}:${TAG#v} \\
+            --certificate-identity https://github.com/${REPO}/.github/workflows/ci.yml@refs/heads/main \\
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
           \`\`\`
 
           The container image is signed with cosign (keyless); the CycloneDX SBOMs are \`dcert-cli-sbom.cdx.json\` and \`dcert-mcp-sbom.cdx.json\`.
@@ -2159,6 +2179,7 @@ jobs:
     name: Publish to Chocolatey
     if: needs.auto-tag.outputs.created == 'true'
     needs: [ auto-tag, create-chocolatey-package ]
+    environment: release
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:
