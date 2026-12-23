@@ -8,3 +8,4 @@ keys:
   tools.keystore_alias: DEFAULT_KEYSTORE_ALIAS
   tools.expiry_days: DEFAULT_EXPIRY_WARN_DAYS
   tools.output_dir: DEFAULT_OUTPUT_DIR
+  server.auth.min_token_length: MIN_STATIC_TOKEN_LEN

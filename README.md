@@ -1715,7 +1715,7 @@ DCERT_MCP_OIDC_AUDIENCE="api://dcert-mcp" \
 dcert-mcp --mode http --addr 0.0.0.0:3000
 
 # With static bearer token (simpler deployments)
-DCERT_MCP_AUTH_TOKEN="my-secret-token" \
+DCERT_MCP_AUTH_TOKEN="$(openssl rand -hex 32)" \
 dcert-mcp --mode http
 ```
 
@@ -1769,7 +1769,7 @@ OIDC tokens are validated against JWKS (JSON Web Key Sets) with automatic key ro
 | `DCERT_MCP_REQUIRED_ROLES` | Comma-separated required app roles |
 | `DCERT_MCP_ALLOWED_CLIENTS` | Comma-separated allowed client app IDs |
 | `DCERT_MCP_SESSION_TTL` | Session cache inactivity TTL in seconds (default: 300) |
-| `DCERT_MCP_AUTH_TOKEN` | Static bearer token (lower priority than OIDC) |
+| `DCERT_MCP_AUTH_TOKEN` | Static bearer token of at least 32 characters (lower priority than OIDC). The server refuses to start with a shorter one |
 | `DCERT_MCP_ALLOWED_ORIGINS` | Comma-separated CORS allowlist for HTTP mode. Unset = no cross-origin access (default); `*` allows any origin (not recommended) |
 | `DCERT_MCP_ALLOW_INSECURE` | Set to `1` to allow starting HTTP mode unauthenticated on a non-loopback address (not recommended) |
 | `DCERT_MCP_ALLOWED_HOSTS` | Comma-separated `Host` header allowlist (default: loopback names and the bind address) |

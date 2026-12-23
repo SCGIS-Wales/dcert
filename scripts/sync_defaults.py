@@ -48,20 +48,19 @@ def render(value: str | int) -> str:
 
 
 def set_value(lines: list[str], dotted_key: str, value: str | int) -> list[str]:
-    """Return ``lines`` with the value of ``section.key`` replaced.
-
-    Only two level keys are supported, which is all the mapping uses.
-    """
-    section, key = dotted_key.split(".", 1)
-    in_section = False
+    """Return ``lines`` with the value of ``dotted_key`` replaced, at any depth."""
+    parents: list[tuple[int, str]] = []
     for index, line in enumerate(lines):
-        if not line.startswith((" ", "#")) and line.strip():
-            in_section = line.rstrip() == f"{section}:"
+        match = re.match(r"^(\s*)([A-Za-z0-9_]+):(?:\s|$)", line)
+        if not match:
             continue
-        match = re.match(rf"^(\s+){re.escape(key)}:\s", line)
-        if in_section and match:
+        indent, key = match.groups()
+        while parents and parents[-1][0] >= len(indent):
+            parents.pop()
+        parents.append((len(indent), key))
+        if ".".join(name for _, name in parents) == dotted_key:
             updated = list(lines)
-            updated[index] = f"{match.group(1)}{key}: {render(value)}\n"
+            updated[index] = f"{indent}{key}: {render(value)}\n"
             return updated
     raise click.ClickException(f"{dotted_key} not found in the target file")
 
