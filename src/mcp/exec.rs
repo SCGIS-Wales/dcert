@@ -75,6 +75,19 @@ pub(crate) fn debug_enabled() -> bool {
     })
 }
 
+/// Whether the environment variable `name` is kept from a child that runs
+/// `subcommand`.
+///
+/// The server's own settings, including secrets such as
+/// `DCERT_MCP_AUTH_TOKEN`, are of no use to the CLI. The Vault settings,
+/// including `VAULT_TOKEN`, are for the `vault` subcommand only: a child that
+/// probes a remote endpoint must not hold them.
+pub(crate) fn child_env_denied(name: &str, subcommand: &str) -> bool {
+    // Windows reports a name in the case it was set with.
+    let name = name.to_ascii_uppercase();
+    name.starts_with("DCERT_MCP_") || (name.starts_with("VAULT_") && subcommand != "vault")
+}
+
 /// Build and spawn the dcert child process the one way every tool uses.
 ///
 /// Every spawn site goes through here so the safety properties hold for all
@@ -89,8 +102,9 @@ pub(crate) fn debug_enabled() -> bool {
 /// - stdout and stderr are piped and drained by [`run_child_with_timeout`].
 /// - the working directory is the first allowed file root.
 ///
-/// The child inherits the parent environment (proxy variables, CA bundle
-/// paths); `env_vars` adds per call secrets that must not travel in argv.
+/// The first element of `args` is the subcommand. The child inherits the
+/// parent environment (proxy variables, CA bundle paths) apart from the names
+/// [`child_env_denied`] lists; `env_vars` adds per call secrets that must not travel in argv.
 pub(crate) fn spawn_dcert(
     config: &McpConfig,
     args: &[&str],
@@ -107,10 +121,9 @@ pub(crate) fn spawn_dcert(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    // The server's own settings, including secrets such as
-    // DCERT_MCP_AUTH_TOKEN, are of no use to the CLI and must not reach it.
+    let subcommand = args.first().copied().unwrap_or_default();
     for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("DCERT_MCP_") {
+        if child_env_denied(&name.to_string_lossy(), subcommand) {
             cmd.env_remove(&name);
         }
     }
@@ -223,7 +236,7 @@ pub(crate) fn inject_flags(args: &[String], debug: bool, timeout: &str, read_tim
 /// happens in the caller first, so a rejected call never holds a permit.
 ///
 /// The subprocess inherits the parent environment (proxy variables, CA
-/// bundle paths) apart from the server's own `DCERT_MCP_*` settings; see
+/// bundle paths) apart from the names [`child_env_denied`] lists; see
 /// [`spawn_dcert`].
 pub(crate) async fn run_dcert(invocation: Invocation<'_>, config: &McpConfig) -> RunOutcome {
     let _permit = acquire_permit(config).await?;

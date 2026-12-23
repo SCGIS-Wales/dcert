@@ -16,6 +16,8 @@ nothing (documentation, plans) do not cut a release and wait under
   mapped address with its IPv4 address, so a client cannot avoid it by changing address.
 - The private destination rule also refuses `fec0::/10`, `2001:db8::/32`, Teredo
   (`2001::/32`), `100::/64` and IPv4 compatible addresses that hold a private address.
+- `dcert-mcp` passes `VAULT_*` variables, including `VAULT_TOKEN`, only to `dcert vault`
+  children. A child that probes an endpoint no longer inherits them.
 
 ### Changed
 
