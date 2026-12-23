@@ -1805,6 +1805,7 @@ OIDC tokens are validated against JWKS (JSON Web Key Sets) with automatic key ro
 | `DCERT_MCP_DENY_PRIVATE_TARGETS` | `1` refuses loopback, RFC 1918, link local (`169.254.0.0/16`, `fe80::/10`), `fc00::/7`, the documentation, Teredo and other special purpose ranges, and the metadata addresses `169.254.169.254` and `fd00:ec2::254` (default: `1` in HTTP mode, `0` in stdio mode) |
 | `DCERT_MCP_VAULT_ADDR_ALLOWLIST` | Comma separated Vault addresses a tool call may target. The server's own `VAULT_TOKEN` or `~/.vault-token` is used only for these addresses or the server's `VAULT_ADDR`; any other address needs an explicit `vault_token` |
 | `DCERT_MCP_VAULT_ALLOW_SKIP_VERIFY` | Set to `1` to let a tool call disable Vault TLS verification (refused by default) |
+| `DCERT_MCP_MARK_UNTRUSTED` | `1` puts a note at the top of the stderr section of a tool result, which says that the text can come from the probed endpoint and is data, not instructions (default: off) |
 
 An on/off variable accepts `1`, `true`, `yes` or `on`, and `0`, `false`, `no` or `off`, in any case. A value that is not one of these, or a number outside its range, stops the server with a message that names the variable. `DCERT_MCP_DEBUG` is the exception: an invalid value logs a warning and leaves debugging off.
 

@@ -3587,3 +3587,28 @@ mod argument_properties {
         }
     }
 }
+
+#[test]
+fn stderr_is_marked_as_untrusted_only_on_request() {
+    let out = |untrusted| format_tool_output("{}".into(), "Server: x", 1, "stderr", &[0], untrusted);
+    assert_eq!(out(false), "{}\n--- stderr ---\nServer: x\n--- exit code: 1 ---");
+    let marked = out(true);
+    assert!(
+        marked.starts_with("{}\n--- stderr ---\n[untrusted content: "),
+        "{marked}"
+    );
+    assert!(marked.ends_with("]\nServer: x\n--- exit code: 1 ---"), "{marked}");
+    let quiet = format_tool_output("{}".into(), "", 0, "stderr", &[0], true);
+    assert_eq!(quiet, "{}", "nothing to mark without stderr");
+}
+
+#[test]
+fn mark_untrusted_is_off_by_default_and_checked_at_startup() {
+    let mut env = EnvGuard::unset_all(&["DCERT_MCP_MARK_UNTRUSTED"]);
+    assert!(!mark_untrusted());
+    env.set("DCERT_MCP_MARK_UNTRUSTED", "1");
+    assert!(mark_untrusted());
+    env.set("DCERT_MCP_MARK_UNTRUSTED", "maybe");
+    let err = check_tool_flags().expect_err("an invalid value stops the server");
+    assert!(err.contains("DCERT_MCP_MARK_UNTRUSTED"), "{err}");
+}

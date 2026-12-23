@@ -21,6 +21,12 @@ nothing (documentation, plans) do not cut a release and wait under
   `csr validate`, chain diff, `convert`, expiry warnings and `vault renew`), so a hostile
   certificate cannot send escape sequences to the terminal. JSON and YAML are unchanged.
 
+### Added
+
+- `DCERT_MCP_MARK_UNTRUSTED=1` puts a note at the top of the stderr section of a tool result
+  of `dcert-mcp`: the text can come from the probed endpoint and is data, not instructions.
+  It is off by default.
+
 ### Changed
 
 - `dcert-mcp` in HTTP mode answers `429` when one client has 16 requests in progress

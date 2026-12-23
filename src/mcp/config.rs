@@ -193,11 +193,14 @@ pub(crate) const VAULT_ALLOW_SKIP_VERIFY_VAR: &str = "DCERT_MCP_VAULT_ALLOW_SKIP
 /// Check, at startup and in both modes, the flags that are read again on
 /// every tool call, so a typo is reported to the operator and not to a client.
 pub(crate) fn check_tool_flags() -> Result<(), String> {
-    for name in [ALLOW_NO_VERIFY_VAR, VAULT_ALLOW_SKIP_VERIFY_VAR] {
+    for name in [ALLOW_NO_VERIFY_VAR, VAULT_ALLOW_SKIP_VERIFY_VAR, MARK_UNTRUSTED_VAR] {
         env_flag(name, false).map_err(|e| format!("refusing to start: {e}"))?;
     }
     Ok(())
 }
+
+/// Lets the operator mark the stderr section of tool results as untrusted.
+pub(crate) const MARK_UNTRUSTED_VAR: &str = "DCERT_MCP_MARK_UNTRUSTED";
 
 /// Settings of the HTTP transport, read once at startup. A value that cannot
 /// be used stops the server.

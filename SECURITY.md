@@ -183,6 +183,7 @@ Every authentication failure returns the same bare `401 Unauthorized` with a `WW
 | `DCERT_MCP_DENY_PRIVATE_TARGETS` | `1` refuses private, loopback, link local and metadata destinations (default: `1` in HTTP mode, `0` in stdio mode) |
 | `DCERT_MCP_VAULT_ADDR_ALLOWLIST` | Vault addresses a tool call may target; also the addresses that may receive the server's own Vault token |
 | `DCERT_MCP_VAULT_ALLOW_SKIP_VERIFY` | Set to `1` to let a tool call disable Vault TLS verification |
+| `DCERT_MCP_MARK_UNTRUSTED` | `1` puts a note at the top of the stderr section of a tool result, which says that the text can come from the probed endpoint and is data, not instructions (default: off) |
 | `DCERT_MCP_MODE` / `DCERT_MCP_ADDR` | Transport (`stdio` or `http`) and HTTP bind address |
 | `DCERT_MCP_TIMEOUT` / `DCERT_MCP_CONNECTION_TIMEOUT` / `DCERT_MCP_READ_TIMEOUT` | Subprocess, TCP connect and read timeouts in seconds |
 | `DCERT_MCP_DEBUG` | `1` passes `--debug` to every `dcert` subprocess (debug output masks secrets) |
