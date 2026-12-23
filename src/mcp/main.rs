@@ -66,6 +66,7 @@ use crate::tools::DcertMcpServer;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = McpCli::parse();
+    config::check_tool_flags()?;
 
     let config = McpConfig {
         subprocess_timeout: Duration::from_secs(cli.timeout),

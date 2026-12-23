@@ -159,10 +159,10 @@ Every authentication failure returns the same bare `401 Unauthorized` with a `WW
 | `DCERT_MCP_REQUIRED_SCOPES` | Comma-separated required OAuth2 scopes |
 | `DCERT_MCP_REQUIRED_ROLES` | Comma-separated required app roles |
 | `DCERT_MCP_ALLOWED_CLIENTS` | Comma-separated allowed client app IDs |
-| `DCERT_MCP_JWKS_MAX_STALE` | Longest a cached JWKS key is served past its TTL during an identity provider outage, in seconds (default: 86400) |
+| `DCERT_MCP_JWKS_MAX_STALE` | Longest a cached JWKS key is served past its TTL during an identity provider outage, in seconds (default: 86400, range: 0 to 604800) |
 | `DCERT_MCP_ALLOW_NO_VERIFY` | Set to `1` to let `diagnose_endpoint` disable certificate verification (refused by default) |
 | `DCERT_MCP_BEHIND_TLS` | Set to `1` to confirm TLS is terminated in front of a non loopback HTTP bind; otherwise bearer authentication there logs a plaintext warning at startup |
-| `DCERT_MCP_SESSION_TTL` | Session cache inactivity TTL in seconds (default: 300) |
+| `DCERT_MCP_SESSION_TTL` | Session cache inactivity TTL in seconds (default: 300, range: 1 to 86400) |
 | `DCERT_MCP_AUTH_TOKEN` | Static bearer token of at least 32 characters (lower priority than OIDC) |
 | `DCERT_MCP_ALLOWED_ORIGINS` | Comma-separated CORS allowlist for HTTP mode (default: none; `*` = any origin) |
 | `DCERT_MCP_AUTH_FAILURE_LIMIT` | Failed authentications per client address before 429 (default: 10; `0` disables) |
@@ -170,10 +170,10 @@ Every authentication failure returns the same bare `401 Unauthorized` with a `WW
 | `DCERT_MCP_ALLOWED_HOSTS` | Comma separated `Host` header allowlist for HTTP mode (default: loopback names and the bind address) |
 | `DCERT_MCP_ALLOW_INSECURE` | Set to `1` to start HTTP mode without authentication on a non loopback bind (refused by default) |
 | `DCERT_MCP_SCOPE_WRITE` / `DCERT_MCP_SCOPE_READ` / `DCERT_MCP_SCOPE_<TOOL>` | Scopes or roles required per tool class or per tool (needs OIDC) |
-| `DCERT_MCP_JWKS_TTL` | JWKS cache lifetime in seconds (default: 3600) |
-| `DCERT_MCP_MAX_CONCURRENT_REQUESTS` | Concurrent in flight HTTP requests (default: 64) |
-| `DCERT_MCP_REQUEST_TIMEOUT` | Per request timeout in seconds (default: 120) |
-| `DCERT_MCP_MAX_BODY_BYTES` | Largest accepted request body (default: 1048576) |
+| `DCERT_MCP_JWKS_TTL` | JWKS cache lifetime in seconds (default: 3600, range: 60 to 86400) |
+| `DCERT_MCP_MAX_CONCURRENT_REQUESTS` | Concurrent in flight HTTP requests (default: 64, range: 1 to 1024) |
+| `DCERT_MCP_REQUEST_TIMEOUT` | Per request timeout in seconds (default: 120, range: 1 to 3600) |
+| `DCERT_MCP_MAX_BODY_BYTES` | Largest accepted request body (default: 1048576, range: 1024 to 16777216) |
 | `DCERT_MCP_FILE_ROOT` | Directories file parameters and file targets are confined to (default: the working directory); the first is the child's working directory |
 | `DCERT_MCP_ALLOWED_TARGETS` | Destinations tool calls may reach: hostnames, `.suffix` patterns, IPs, CIDRs |
 | `DCERT_MCP_DENY_PRIVATE_TARGETS` | `1` refuses private, loopback, link local and metadata destinations (default: `1` in HTTP mode, `0` in stdio mode) |
@@ -186,6 +186,8 @@ Every authentication failure returns the same bare `401 Unauthorized` with a `WW
 | `DCERT_PROXY` | Forward proxy URL for the `dcert` binary; overrides `HTTPS_PROXY`/`HTTP_PROXY` (http:// only) |
 | `DCERT_NOPROXY` | Proxy bypass list for the `dcert` binary; overrides `NO_PROXY` |
 | `DCERT_ALLOWED_TARGETS` / `DCERT_DENY_PRIVATE_TARGETS` | The destination policy the CLI enforces; set by the MCP server for its child, usable directly |
+
+An on/off variable accepts `1`, `true`, `yes` or `on`, and `0`, `false`, `no` or `off`, in any case. A value that is not one of these, or a number outside its range, stops the server with a message that names the variable. `DCERT_MCP_DEBUG` is the exception: an invalid value logs a warning and leaves debugging off.
 
 The Python proxy (`dcert-mcp-proxy`) also reads the resilience and telemetry variables `DCERT_MCP_TOOL_TIMEOUT`, `DCERT_MCP_CONNECT_TIMEOUT`, `DCERT_MCP_RECONNECT_MAX`, `DCERT_MCP_NO_RETRY`, `DCERT_MCP_RETRY_MAX_ATTEMPTS`, `DCERT_MCP_RETRY_BASE_DELAY`, `DCERT_MCP_RETRY_MAX_DELAY`, `DCERT_MCP_RETRY_MULTIPLIER`, `DCERT_MCP_NO_CIRCUIT_BREAKER`, `DCERT_MCP_CB_THRESHOLD`, `DCERT_MCP_CB_RESET_TIMEOUT`, `DCERT_MCP_RATE_LIMIT_ENABLED`, `DCERT_MCP_RATE_LIMIT_RPS`, `DCERT_MCP_RATE_LIMIT_BURST`, `DCERT_MCP_BULKHEAD_MAX`, `DCERT_MCP_CACHE_ENABLED`, `DCERT_MCP_CACHE_TOOL_TTL`, `DCERT_MCP_CACHE_LIST_TTL`, `DCERT_MCP_MAX_RESPONSE_BYTES`, `DCERT_MCP_OTEL_ENABLED`, `DCERT_MCP_OTEL_EXPORTER` and `DCERT_MCP_OTEL_SERVICE_NAME` (see `python/dcert-mcp/src/dcert_mcp/resilience.py`). None of them weakens a security control. In HTTP and SSE mode it requires `DCERT_MCP_AUTH_TOKEN` (at least 32 characters) or `DCERT_MCP_OIDC_ISSUER`, `DCERT_MCP_OIDC_AUDIENCE` and `DCERT_MCP_OIDC_JWKS_URL`, and it starts its `dcert-mcp` child with `DCERT_MCP_DENY_PRIVATE_TARGETS=1` unless the operator set that variable, matching the HTTP mode default of `dcert-mcp` itself.
 

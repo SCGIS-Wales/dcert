@@ -10,6 +10,13 @@ nothing (documentation, plans) do not cut a release and wait under
 
 ## Unreleased
 
+### Changed
+
+- `dcert-mcp` refuses to start when a `DCERT_MCP_*` number or on/off setting is invalid or
+  out of range, and names the variable. Before, a typo such as `DCERT_MCP_MAX_BODY_BYTES=1mb`
+  silently used the default. Every on/off setting accepts `1`, `true`, `yes`, `on` and `0`,
+  `false`, `no`, `off`. `DCERT_MCP_JWKS_MAX_STALE=0` now means that no expired key is served.
+
 ## 4.0.18 (2026-12-23)
 
 ### Changed

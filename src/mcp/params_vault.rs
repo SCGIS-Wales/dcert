@@ -275,9 +275,7 @@ pub(crate) fn resolve_token_source(
 /// refused rather than silently downgraded, because the MCP client is not
 /// the party who should decide whether Vault's certificate is checked.
 pub(crate) fn effective_skip_verify(requested: Option<bool>) -> Result<bool, String> {
-    let allow = std::env::var("DCERT_MCP_VAULT_ALLOW_SKIP_VERIFY")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
+    let allow = crate::config::env_flag(crate::config::VAULT_ALLOW_SKIP_VERIFY_VAR, false)?;
     match requested {
         Some(true) if !allow => Err(
             "skip_verify is not permitted by the server policy (set DCERT_MCP_VAULT_ALLOW_SKIP_VERIFY=1 on the server to allow it)"

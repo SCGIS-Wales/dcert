@@ -66,18 +66,13 @@ fn decode_capped(buf: &[u8], dropped: bool) -> String {
 
 /// Whether `DCERT_MCP_DEBUG` asks for `--debug` on every subprocess.
 ///
-/// Only the usual truthy spellings count (`1`, `true`, `yes`, `on`, in any
-/// case); `0`, `false` or an empty value leave debugging off, so an operator
-/// who sets the variable to disable it gets what they asked for.
+/// An invalid value logs a warning and leaves debugging off. It does not stop
+/// the server, because debugging is never needed for it to work.
 pub(crate) fn debug_enabled() -> bool {
-    debug_enabled_from(std::env::var("DCERT_MCP_DEBUG").ok().as_deref())
-}
-
-/// Pure form of [`debug_enabled`], for tests.
-pub(crate) fn debug_enabled_from(value: Option<&str>) -> bool {
-    value
-        .map(str::trim)
-        .is_some_and(|v| ["1", "true", "yes", "on"].iter().any(|t| v.eq_ignore_ascii_case(t)))
+    crate::config::env_flag("DCERT_MCP_DEBUG", false).unwrap_or_else(|e| {
+        tracing::warn!("{e}; debugging stays off");
+        false
+    })
 }
 
 /// Build and spawn the dcert child process the one way every tool uses.
