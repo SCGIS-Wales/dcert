@@ -175,7 +175,7 @@ jobs:
         run: cargo +1.91 check --all-targets --locked --features mcp
 
   # The hosted Ubuntu runners still link OpenSSL 3.0, which cannot negotiate
-  # ML-KEM. This job builds with the `vendored` feature (OpenSSL 3.6 from
+  # ML-KEM. This job builds with the `vendored` feature (OpenSSL 4.0 from
   # openssl-src) so the RFC 10024 hybrid key exchange, the --pq-probe path and
   # the group reporting are exercised on every run, not only on hosts that
   # happen to have a new enough libssl.

@@ -3,9 +3,8 @@
 # openssl-sys needs. Run from the repository root in an MSVC developer
 # environment (ilammy/msvc-dev-cmd) with Perl and NASM on PATH.
 #
-# Why not the `vendored` feature: openssl-src ships only the 3.6 and 4.0
-# branches, and openssl-sys 0.9 cannot select 4.0. Building the official 3.5 LTS
-# source ourselves keeps the Windows binary on a supported branch.
+# Why not the `vendored` feature: it builds OpenSSL 4.0 or later. Building the
+# official source ourselves keeps the Windows binary on the 3.5 LTS branch.
 #
 # Parameters: -Prefix is the install directory (restored from a cache when it
 # already holds a build).

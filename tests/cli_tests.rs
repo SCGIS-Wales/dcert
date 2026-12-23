@@ -374,10 +374,10 @@ fn test_expiry_warn_triggers() {
     let output = dcert_bin()
         .arg(pem_path.to_str().unwrap())
         .arg("--expiry-warn")
-        .arg("400")
+        .arg("36500")
         .output()
         .expect("failed to run dcert");
-    // Exit code 1 since cert expires within 400 days
+    // The longest horizon accepted, so the test does not depend on the date.
     assert_eq!(
         output.status.code(),
         Some(1),
