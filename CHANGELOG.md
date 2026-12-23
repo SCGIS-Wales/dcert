@@ -17,6 +17,9 @@ nothing (documentation, plans) do not cut a release and wait under
 - `dcert vault validate` compares the private key with the certificate in memory. Before, it
   wrote the key to a temporary file.
 - `dcert vault list --export` refuses a symlink, a device or a FIFO as the output file.
+- Certificate names are escaped on every human readable output path (`verify-key`,
+  `csr validate`, chain diff, `convert`, expiry warnings and `vault renew`), so a hostile
+  certificate cannot send escape sequences to the terminal. JSON and YAML are unchanged.
 
 ### Changed
 

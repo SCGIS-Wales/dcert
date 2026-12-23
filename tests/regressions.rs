@@ -6,8 +6,8 @@ mod support;
 
 use openssl::ssl::SslVersion;
 use support::{
-    ClientAuthMode, Identity, TEST_SERVER_CN, TlsServer, dcert_bin, json_output, self_signed, spawn_fake_proxy,
-    test_data,
+    ClientAuthMode, HOSTILE_CN, HOSTILE_CN_ESCAPED, Identity, TEST_SERVER_CN, TlsServer, csr_pem, dcert_bin,
+    json_output, self_signed, spawn_fake_proxy, test_data,
 };
 
 #[test]
@@ -480,6 +480,54 @@ fn devices_and_fifos_are_refused_as_input_files() {
     assert_refused_at_once(&["verify-key", fifo, "--key", fifo]);
     assert_refused_at_once(&["check", "https://127.0.0.1:1", "--data-file", fifo]);
     assert_refused_at_once(&["check", "https://127.0.0.1:1", "--headers-file", "/dev/zero"]);
+}
+
+/// Run dcert on files in `dir` and check that stdout shows the hostile name
+/// escaped and holds no raw escape sequence.
+fn assert_hostile_name_is_escaped(dir: &std::path::Path, args: &[&str]) {
+    let output = dcert_bin()
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .expect("failed to run dcert");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stdout.contains(HOSTILE_CN_ESCAPED),
+        "stdout: {stdout:?}; stderr: {stderr:?}"
+    );
+    assert!(!stdout.contains("\x1b]"), "raw escape in stdout: {stdout:?}");
+    assert!(!stderr.contains("\x1b]"), "raw escape in stderr: {stderr:?}");
+}
+
+#[test]
+fn hostile_subject_is_escaped_by_verify_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let pair = self_signed(HOSTILE_CN);
+    std::fs::write(dir.path().join("a.pem"), pair.cert.to_pem().unwrap()).unwrap();
+    std::fs::write(dir.path().join("a.key"), pair.key.private_key_to_pem_pkcs8().unwrap()).unwrap();
+    assert_hostile_name_is_escaped(dir.path(), &["verify-key", "a.pem", "--key", "a.key"]);
+}
+
+#[test]
+fn hostile_subject_is_escaped_by_csr_validate() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.csr"), csr_pem(HOSTILE_CN)).unwrap();
+    assert_hostile_name_is_escaped(dir.path(), &["csr", "validate", "a.csr"]);
+}
+
+#[test]
+fn hostile_subject_is_escaped_by_chain_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = self_signed(HOSTILE_CN).cert.to_pem().unwrap();
+    let mut two = self_signed(TEST_SERVER_CN).cert.to_pem().unwrap();
+    // The changed first certificate and the extra second one print on
+    // different paths; both carry the hostile name.
+    two.extend_from_slice(&one);
+    std::fs::write(dir.path().join("a.pem"), &one).unwrap();
+    std::fs::write(dir.path().join("b.pem"), &two).unwrap();
+    assert_hostile_name_is_escaped(dir.path(), &["a.pem", "b.pem", "--diff"]);
+    assert_hostile_name_is_escaped(dir.path(), &["b.pem", "a.pem", "--diff"]);
 }
 
 /// The private key read from Vault is compared in memory. The temporary
