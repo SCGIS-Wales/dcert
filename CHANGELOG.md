@@ -10,6 +10,8 @@ nothing (documentation, plans) do not cut a release and wait under
 
 ## Unreleased
 
+## 4.0.19 (2026-12-23)
+
 ### Changed
 
 - `dcert-mcp` refuses to start when a `DCERT_MCP_*` number or on/off setting is invalid or
