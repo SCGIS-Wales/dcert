@@ -12,7 +12,7 @@ nothing (documentation, plans) do not cut a release and wait under
 
 ### Security
 
-- `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659) and a
+- `serde` 1.0.230 (1.0.229 was withdrawn), `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659) and a
   newer Debian base image with the glibc and shadow fixes (CVE-2026-136270 and
   CVE-2026-150246).
 
