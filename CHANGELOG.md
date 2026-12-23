@@ -33,6 +33,8 @@ nothing (documentation, plans) do not cut a release and wait under
   many addresses now ends within `--timeout`.
 - `dcert-mcp` checks the token before a request takes one of the concurrent request slots.
   Before, requests without a valid token could fill the slots and delay other clients.
+- On Windows the total time limit of a probe (`--timeout` plus `--read-timeout`) now also
+  ends an exchange with a server that keeps sending one byte at a time.
 
 ## 4.0.20 (2026-12-23)
 

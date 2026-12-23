@@ -1,0 +1,2 @@
+# The schema tests compare these files byte for byte on every platform.
+kb/** text eol=lf
