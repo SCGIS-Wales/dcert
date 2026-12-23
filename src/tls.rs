@@ -1098,7 +1098,7 @@ fn dial(
     port: u16,
     probe: &TlsProbeOptions<'_>,
     proxy_config: Option<&ProxyConfig>,
-) -> Result<(TcpStream, DialInfo)> {
+) -> Result<(crate::deadline::DeadlineStream<TcpStream>, DialInfo)> {
     let debug = probe.debug;
     let connect_timeout = Duration::from_secs(probe.timeout_secs);
     let l4_start = std::time::Instant::now();
@@ -1150,7 +1150,7 @@ fn dial(
     debug_log!(debug, "TCP connection established ({} ms)", l4_latency);
 
     Ok((
-        stream,
+        deadline.wrap(stream),
         DialInfo {
             dns_latency,
             l4_latency,
@@ -1505,7 +1505,7 @@ pub struct StarttlsFetchOptions<'a> {
 }
 
 /// Read a line from a TCP stream (up to `\n`), with a size limit.
-fn read_line_from_stream(stream: &mut TcpStream) -> Result<String> {
+fn read_line_from_stream(stream: &mut impl Read) -> Result<String> {
     let mut buf = Vec::with_capacity(512);
     let mut byte = [0u8; 1];
     loop {
@@ -1537,7 +1537,7 @@ const MAX_RESPONSE_LINES: usize = 64;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
 /// Read a full multi-line response (for SMTP which uses continuation lines like "250-...").
-fn read_response(stream: &mut TcpStream) -> Result<String> {
+fn read_response(stream: &mut impl Read) -> Result<String> {
     let mut full_response = String::new();
     for _ in 0..MAX_RESPONSE_LINES {
         let line = read_line_from_stream(stream)?;
@@ -1564,7 +1564,7 @@ fn read_response(stream: &mut TcpStream) -> Result<String> {
 /// Read IMAP lines until the one carrying `tag` (RFC 9051 section 2.2.2):
 /// a server may send untagged `*` lines (capabilities, alerts) first. The
 /// line count is bounded like other STARTTLS replies.
-fn read_imap_tagged(stream: &mut TcpStream, tag: &str) -> Result<String> {
+fn read_imap_tagged(stream: &mut impl Read, tag: &str) -> Result<String> {
     let prefix = format!("{tag} ");
     for _ in 0..MAX_RESPONSE_LINES {
         let line = read_line_from_stream(stream)?;
@@ -1590,7 +1590,7 @@ fn imap_tagged_ok(line: &str, tag: &str) -> bool {
 }
 
 /// Perform STARTTLS negotiation on a plain TCP stream.
-fn negotiate_starttls(stream: &mut TcpStream, protocol: StarttlsProtocol, debug: bool) -> Result<()> {
+fn negotiate_starttls(stream: &mut (impl Read + Write), protocol: StarttlsProtocol, debug: bool) -> Result<()> {
     match protocol {
         StarttlsProtocol::Smtp => {
             // Read banner

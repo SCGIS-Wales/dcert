@@ -138,6 +138,90 @@ jobs:
       - name: Cargo test (CLI, no default features)
         run: cargo test --verbose --no-default-features --lib
 
+  # The same tests on the other two platforms a release is built for. No other
+  # job depends on this one yet, so a failure here does not stop a release.
+  test-cross:
+    name: Test (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ macos-latest, windows-latest ]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
+      # OpenSSL 3.5 LTS is built from the official source with Perl and NASM
+      # (Strawberry Perl ships on the runner image) in an MSVC environment;
+      # see scripts/ci/build_openssl_windows.ps1 and scripts/openssl_floor.yaml.
+      - name: Install NASM
+        if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@72793074d3c8cdda771dba85f6deafe00623038b # v1.5.2
+
+      - name: MSVC developer environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+
+      - name: Verify build prerequisites
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          where.exe nasm
+          where.exe perl
+          where.exe nmake
+
+      - name: Set up Python
+        if: runner.os == 'Windows'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Restore the OpenSSL build
+        if: runner.os == 'Windows'
+        id: openssl-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\openssl
+          key: openssl-windows-${{ hashFiles('scripts/openssl_floor.yaml', 'scripts/ci/build_openssl_windows.ps1') }}
+
+      - name: Build OpenSSL from the pinned source
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          pip install pyyaml click
+          ./scripts/ci/build_openssl_windows.ps1 -Prefix "$env:RUNNER_TEMP\openssl"
+
+      - name: OpenSSL from Homebrew
+        if: runner.os == 'macOS'
+        run: echo "OPENSSL_DIR=/opt/homebrew/opt/openssl@3" >> "$GITHUB_ENV"
+
+      - name: Cache cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: test-cross-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: test-cross-${{ runner.os }}-
+
+      - name: Cargo test (CLI, default features)
+        run: cargo test --locked --no-fail-fast
+
+      - name: Cargo test (MCP server, --features mcp)
+        if: success() || failure()
+        run: cargo test --locked --no-fail-fast --features mcp
+
   # Minimum supported Rust version from Cargo.toml (`rust-version`). The
   # toolchain file pins the release toolchain, so the MSRV is selected with
   # `cargo +1.91` explicitly.
