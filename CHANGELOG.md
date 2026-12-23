@@ -10,6 +10,13 @@ nothing (documentation, plans) do not cut a release and wait under
 
 ## Unreleased
 
+### Security
+
+- The authentication failure limit of `dcert-mcp` counts IPv6 clients per /64 and an IPv4
+  mapped address with its IPv4 address, so a client cannot avoid it by changing address.
+- The private destination rule also refuses `fec0::/10`, `2001:db8::/32`, Teredo
+  (`2001::/32`), `100::/64` and IPv4 compatible addresses that hold a private address.
+
 ### Changed
 
 - **Breaking for short tokens:** `dcert-mcp` in HTTP mode refuses to start when
