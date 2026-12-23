@@ -808,6 +808,8 @@ fn test_server_default() {
 
 #[tokio::test]
 async fn test_run_dcert_with_pem_file() {
+    // The child runs in the first file root, which other tests change.
+    let _guard = EnvGuard::unset("DCERT_MCP_FILE_ROOT");
     let dcert_path = std::env::current_exe()
         .unwrap()
         .parent()
@@ -839,6 +841,8 @@ async fn test_run_dcert_with_pem_file() {
 
 #[tokio::test]
 async fn test_run_dcert_with_invalid_file() {
+    // The child runs in the first file root, which other tests change.
+    let _guard = EnvGuard::unset("DCERT_MCP_FILE_ROOT");
     let dcert_path = std::env::current_exe()
         .unwrap()
         .parent()
@@ -877,6 +881,8 @@ async fn test_mcp_analyze_certificate_with_pem() {
     use rmcp::model::CallToolRequestParams;
     use rmcp::{ClientHandler, ServiceExt};
 
+    // The child runs in the first file root, which other tests change.
+    let _guard = EnvGuard::unset("DCERT_MCP_FILE_ROOT");
     let dcert_path = std::env::current_exe()
         .unwrap()
         .parent()
@@ -1054,6 +1060,8 @@ async fn test_mcp_check_expiry_with_pem() {
     use rmcp::model::CallToolRequestParams;
     use rmcp::{ClientHandler, ServiceExt};
 
+    // The child runs in the first file root, which other tests change.
+    let _guard = EnvGuard::unset("DCERT_MCP_FILE_ROOT");
     let dcert_path = std::env::current_exe()
         .unwrap()
         .parent()
@@ -1984,6 +1992,8 @@ fn debug_flag_only_honours_truthy_values() {
 #[cfg(unix)]
 #[tokio::test]
 async fn spawned_child_does_not_inherit_stdin() {
+    // The child runs in the first file root, which other tests change.
+    let _guard = EnvGuard::unset("DCERT_MCP_FILE_ROOT");
     let cat = PathBuf::from("/bin/cat");
     if !cat.exists() {
         eprintln!("Skipping test: /bin/cat not found");
@@ -2026,6 +2036,8 @@ async fn spawned_child_runs_in_the_first_file_root() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn spawned_child_is_killed_when_dropped() {
+    // The child runs in the first file root, which other tests change.
+    let _guard = EnvGuard::unset("DCERT_MCP_FILE_ROOT");
     let sleep = PathBuf::from("/bin/sleep");
     if !sleep.exists() {
         eprintln!("Skipping test: /bin/sleep not found");
@@ -2794,6 +2806,8 @@ fn destination_policy_explicit_setting_wins_over_mode_default() {
 #[cfg(unix)]
 #[tokio::test]
 async fn spawned_child_receives_the_destination_policy() {
+    // The child runs in the first file root, which other tests change.
+    let _guard = EnvGuard::unset("DCERT_MCP_FILE_ROOT");
     let env_bin = PathBuf::from("/usr/bin/env");
     if !env_bin.exists() {
         eprintln!("Skipping test: /usr/bin/env not found");
@@ -2818,6 +2832,8 @@ async fn spawned_child_receives_the_destination_policy() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn headers_and_body_never_reach_the_child_command_line() {
+    // The child runs in the first file root, which other tests change.
+    let _guard = EnvGuard::unset("DCERT_MCP_FILE_ROOT");
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().expect("tempdir");
     let script = dir.path().join("fake-dcert");
@@ -3116,4 +3132,38 @@ async fn verify_key_match_confines_the_target_and_checks_destinations() {
             .expect("params");
     let text = tool_error_text(server.verify_key_match(Parameters(params)).await);
     assert!(text.contains(DENY_PRIVATE_TARGETS_VAR), "{text}");
+}
+
+/// Start HTTP mode with `token` and return the refusal, if any. The bind
+/// address is invalid, so an accepted token fails later, on the bind.
+fn http_start_error(token: &str) -> String {
+    let mut env = EnvGuard::unset_all(&["DCERT_MCP_AUTH_TOKEN", "DCERT_MCP_OIDC_ISSUER"]);
+    env.set("DCERT_MCP_AUTH_TOKEN", token);
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let config = test_config(PathBuf::from("dcert"));
+    runtime
+        .block_on(run_http_mode(config, "not an address"))
+        .expect_err("the server must not start")
+        .to_string()
+}
+
+#[test]
+fn static_token_under_32_chars_refuses_to_start() {
+    let err = http_start_error(&"x".repeat(31));
+    assert!(
+        err.starts_with("refusing to start: ") && err.contains("DCERT_MCP_AUTH_TOKEN") && err.contains("32"),
+        "{err}"
+    );
+}
+
+#[test]
+fn static_token_of_32_chars_is_accepted() {
+    let err = http_start_error(&"x".repeat(32));
+    assert!(!err.contains("DCERT_MCP_AUTH_TOKEN"), "{err}");
+}
+
+#[test]
+fn whitespace_only_token_is_refused() {
+    let err = http_start_error(&" ".repeat(40));
+    assert!(err.contains("DCERT_MCP_AUTH_TOKEN"), "{err}");
 }

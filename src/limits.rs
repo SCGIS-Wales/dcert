@@ -48,6 +48,9 @@ pub const SCAN_CONCURRENCY: usize = 4;
 /// `DCERT_MCP_TIMEOUT`: subprocess timeout in seconds for the MCP server.
 pub const SUBPROCESS_TIMEOUT_RANGE: RangeInclusive<u64> = 1..=3600;
 
+/// Shortest static bearer token the MCP server and the Python proxy accept.
+pub const MIN_STATIC_TOKEN_LEN: usize = 32;
+
 /// `--expiry-warn` and the MCP `check_expiry.days` default, in days.
 pub const DEFAULT_EXPIRY_WARN_DAYS: u64 = 30;
 /// Accepted `--expiry-warn` values (up to one hundred years).

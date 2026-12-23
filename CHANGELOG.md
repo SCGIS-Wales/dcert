@@ -10,6 +10,12 @@ nothing (documentation, plans) do not cut a release and wait under
 
 ## Unreleased
 
+### Changed
+
+- **Breaking for short tokens:** `dcert-mcp` in HTTP mode refuses to start when
+  `DCERT_MCP_AUTH_TOKEN` is shorter than 32 characters, as the Python proxy already did.
+  Generate a new token with `openssl rand -hex 32` before you upgrade.
+
 ## 4.0.17 (2026-12-23)
 
 ### Security

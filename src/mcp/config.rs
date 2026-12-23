@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use dcert::debug::sanitize_url;
+pub(crate) use dcert::limits::MIN_STATIC_TOKEN_LEN;
 
 /// Canonical one sentence description of dcert-mcp (S2 in the post split
 /// consistency plan), used by `--help`, `--version` and `serverInfo`.
@@ -41,6 +42,19 @@ pub(crate) fn dcert_mcp_long_version() -> &'static str {
     static LONG_VER: OnceLock<String> = OnceLock::new();
     let s = LONG_VER.get_or_init(|| format!("{}\n{}", dcert_mcp_version(), MCP_DESCRIPTION));
     s.as_str()
+}
+
+/// Refuse a static bearer token short enough to guess. White space at either
+/// end does not count towards the length.
+pub(crate) fn check_static_token(token: &str) -> Result<(), String> {
+    let length = token.trim().chars().count();
+    if length < MIN_STATIC_TOKEN_LEN {
+        return Err(format!(
+            "DCERT_MCP_AUTH_TOKEN must be at least {MIN_STATIC_TOKEN_LEN} characters, got {length}. \
+             Generate one with: openssl rand -hex 32"
+        ));
+    }
+    Ok(())
 }
 
 /// Default maximum time allowed for a single dcert subprocess invocation.

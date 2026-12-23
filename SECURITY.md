@@ -95,7 +95,7 @@ All authentication events are logged as structured JSON:
 ### Static Token Mode
 
 For simpler deployments, a static bearer token can be used:
-- Set `DCERT_MCP_AUTH_TOKEN` to a secret value
+- Set `DCERT_MCP_AUTH_TOKEN` to a secret value of at least 32 characters, for example from `openssl rand -hex 32`. The server refuses to start with a shorter one
 - Tokens are compared in constant time over fixed-width SHA-256 digests, so neither the token's length nor its content leaks through timing
 - The `Bearer` prefix is accepted in any case, matching the OIDC path
 - This mode has lower priority than OIDC when both are configured
@@ -163,7 +163,7 @@ Every authentication failure returns the same bare `401 Unauthorized` with a `WW
 | `DCERT_MCP_ALLOW_NO_VERIFY` | Set to `1` to let `diagnose_endpoint` disable certificate verification (refused by default) |
 | `DCERT_MCP_BEHIND_TLS` | Set to `1` to confirm TLS is terminated in front of a non loopback HTTP bind; otherwise bearer authentication there logs a plaintext warning at startup |
 | `DCERT_MCP_SESSION_TTL` | Session cache inactivity TTL in seconds (default: 300) |
-| `DCERT_MCP_AUTH_TOKEN` | Static bearer token (lower priority than OIDC) |
+| `DCERT_MCP_AUTH_TOKEN` | Static bearer token of at least 32 characters (lower priority than OIDC) |
 | `DCERT_MCP_ALLOWED_ORIGINS` | Comma-separated CORS allowlist for HTTP mode (default: none; `*` = any origin) |
 | `DCERT_MCP_AUTH_FAILURE_LIMIT` | Failed authentications per client address before 429 (default: 10; `0` disables) |
 | `DCERT_MCP_AUTH_FAILURE_WINDOW` | Window for the failure limit in seconds (default: 60) |

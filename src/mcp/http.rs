@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::config::{AuthFailureLimitConfig, McpConfig, log_startup_diagnostics};
+use crate::config::{AuthFailureLimitConfig, McpConfig, check_static_token, log_startup_diagnostics};
 use crate::security;
 use crate::tools::DcertMcpServer;
 
@@ -265,6 +265,9 @@ pub(crate) async fn run_http_mode(config: McpConfig, addr: &str) -> Result<(), B
     // Build auth state from environment variables.
     let oidc_validator = build_oidc_validator()?;
     let static_token = std::env::var("DCERT_MCP_AUTH_TOKEN").ok().filter(|s| !s.is_empty());
+    if let Some(token) = &static_token {
+        check_static_token(token).map_err(|e| format!("refusing to start: {e}"))?;
+    }
 
     let auth_configured = oidc_validator.is_some() || static_token.is_some();
     if oidc_validator.is_some() {

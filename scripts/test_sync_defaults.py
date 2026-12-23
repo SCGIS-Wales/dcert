@@ -55,6 +55,12 @@ def test_rewrites_only_the_mapped_keys_in_their_section() -> None:
     assert "  expiry_days: 99\n" in out, "another section's key is untouched"
 
 
+def test_rewrites_a_nested_key() -> None:
+    text = "server:\n  auth:\n    # Why.\n    size: 1\n  size: 2\nauth:\n  size: 3\n"
+    out = sync_defaults.synced(text, {"server.auth.size": "BIG"}, {"BIG": 9})
+    assert out == text.replace("size: 1", "size: 9")
+
+
 def test_unknown_constant_or_key_is_an_error() -> None:
     constants = sync_defaults.rust_constants(RUST)
     with pytest.raises(click.ClickException):
