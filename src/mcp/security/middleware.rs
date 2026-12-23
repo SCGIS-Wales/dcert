@@ -198,6 +198,16 @@ fn log_tool_call(logger: &AuditLogger, claims: Option<&TokenClaims>, request: &T
 /// so a flood from many source addresses cannot grow the map without bound.
 const AUTH_FAILURE_MAX_TRACKED_ADDRS: usize = 10_000;
 
+/// The address a client is counted under. An IPv6 client usually holds a
+/// whole /64 and could change address for every attempt, so IPv6 is counted
+/// per /64. An IPv4 mapped address counts as the IPv4 address it holds.
+fn limiter_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6((v6.to_bits() & (u128::MAX << 64)).into()),
+        v4 => v4,
+    }
+}
+
 /// Recent authentication failures from one client address.
 #[derive(Debug, Clone, Copy)]
 struct FailureWindow {
@@ -205,7 +215,8 @@ struct FailureWindow {
     failures: u32,
 }
 
-/// In process limiter for failed authentication attempts, keyed by client IP.
+/// In process limiter for failed authentication attempts, keyed by client IP
+/// (IPv6 by /64, see [`limiter_key`]).
 ///
 /// A fixed window opens at a client's first failure. Once the client has
 /// failed `limit` times inside it, every request from that address is refused
@@ -258,6 +269,7 @@ impl AuthFailureLimiter {
         if self.limit == 0 {
             return None;
         }
+        let ip = limiter_key(ip);
         let now = Instant::now();
         let mut windows = self.lock();
         let entry = windows.get(&ip).copied()?;
@@ -279,6 +291,7 @@ impl AuthFailureLimiter {
         if self.limit == 0 {
             return 0;
         }
+        let ip = limiter_key(ip);
         let now = Instant::now();
         let mut windows = self.lock();
 
@@ -640,6 +653,33 @@ mod tests {
         assert!(wait <= Duration::from_secs(60));
         assert!(wait > Duration::from_secs(55));
         assert!(limiter.check(ip(2)).is_none(), "other addresses are unaffected");
+    }
+
+    fn parsed(ip: &str) -> IpAddr {
+        ip.parse().expect("address")
+    }
+
+    /// Whether a failure from `first` locks out `second`.
+    fn share_a_bucket(first: &str, second: &str) -> bool {
+        let limiter = AuthFailureLimiter::new(1, Duration::from_secs(60));
+        limiter.record_failure(parsed(first));
+        limiter.check(parsed(second)).is_some()
+    }
+
+    #[test]
+    fn ipv6_addresses_in_one_slash_64_share_a_bucket() {
+        assert!(share_a_bucket("2606:4700:1:2::1", "2606:4700:1:2:ffff:ffff:ffff:ffff"));
+    }
+
+    #[test]
+    fn ipv6_addresses_in_different_slash_64s_do_not() {
+        assert!(!share_a_bucket("2606:4700:1:2::1", "2606:4700:1:3::1"));
+    }
+
+    #[test]
+    fn ipv4_mapped_address_shares_the_ipv4_bucket() {
+        assert!(share_a_bucket("::ffff:192.0.2.1", "192.0.2.1"));
+        assert!(!share_a_bucket("::ffff:192.0.2.1", "::ffff:192.0.2.2"));
     }
 
     #[tokio::test]

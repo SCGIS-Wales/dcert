@@ -31,8 +31,10 @@ pub const DENY_PRIVATE_TARGETS_ENV: &str = "DCERT_DENY_PRIVATE_TARGETS";
 /// (100.64.0.0/10), the IETF protocol block 192.0.0.0/24, documentation
 /// networks, multicast, the reserved 240.0.0.0/4, broadcast, unique local
 /// IPv6 (fc00::/7) and link local IPv6 (fe80::/10), and the benchmarking
-/// network 198.18.0.0/15. IPv4 mapped, NAT64 and 6to4 IPv6 addresses get the
-/// IPv4 rules for the address they embed.
+/// network 198.18.0.0/15. For IPv6 also the deprecated site local range
+/// (fec0::/10), documentation (2001:db8::/32), Teredo (2001::/32) and the
+/// discard prefix (100::/64). IPv4 mapped, IPv4 compatible, NAT64 and 6to4
+/// addresses get the IPv4 rules for the address they embed.
 pub fn is_internal_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_internal_v4(v4),
@@ -77,11 +79,20 @@ fn is_internal_v6(v6: Ipv6Addr) -> bool {
     if first == 0x64 && seg[1] == 0xff9b && seg[2] == 1 {
         return true;
     }
-    v6.is_loopback()
-        || v6.is_unspecified()
-        || v6.is_multicast()
+    if v6.is_loopback() || v6.is_unspecified() {
+        return true;
+    }
+    // Deprecated IPv4 compatible addresses (::/96).
+    if seg[..6] == [0; 6] {
+        return is_internal_v4(embedded(seg[6], seg[7]));
+    }
+    v6.is_multicast()
         || (first & 0xffc0) == 0xfe80
+        || (first & 0xffc0) == 0xfec0
         || (first & 0xfe00) == 0xfc00
+        || (first == 0x2001 && seg[1] == 0x0db8)
+        || (first == 0x2001 && seg[1] == 0)
+        || seg[..4] == [0x100, 0, 0, 0]
 }
 
 /// Whether a host taken from a URL is safe to contact when it is an IP
@@ -445,6 +456,12 @@ mod tests {
             "64:ff9b:1::1",
             "2002:a9fe:a9fe::1",
             "2002:0a00:0001::1",
+            "fec0::1",
+            "2001:db8::1",
+            "::127.0.0.1",
+            "::10.0.0.1",
+            "2001:0::1",
+            "100::1",
         ] {
             let err = p.check_with(ip, 443, no_dns).expect_err(ip);
             assert!(err.contains(D) && err.contains(A), "{ip}: {err}");
@@ -458,6 +475,9 @@ mod tests {
             "93.184.216.34",
             "1.1.1.1",
             "2606:4700:4700::1111",
+            "2606:4700::1",
+            "2001:4860:4860::8888",
+            "::1.1.1.1",
             "100.128.0.1",
             "198.20.0.1",
             "64:ff9b::101:101",
