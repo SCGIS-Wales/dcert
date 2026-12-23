@@ -180,14 +180,19 @@ fn diagnose_json_keeps_the_error_string_and_adds_the_failure_object() {
 #[test]
 fn diagnose_probes_each_address_and_names_the_one_that_fails() {
     use support::handshake_sim::spawn_on;
-    let good = spawn(SimShape::PlainHttp);
     // 127.0.0.2 needs an alias on macOS; Linux routes all of 127/8 to lo.
-    let second = format!("127.0.0.2:{}", good.port());
-    if std::net::TcpListener::bind(&second).is_err() {
-        eprintln!("skipped: cannot bind {second}");
+    // Another test may hold the same port there, so try a few ports.
+    let pair = (0..20).find_map(|_| {
+        let good = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+        let bad = std::net::TcpListener::bind(("127.0.0.2", good.local_addr().ok()?.port())).ok()?;
+        Some((good, bad))
+    });
+    let Some((good, bad)) = pair else {
+        eprintln!("skipped: cannot bind 127.0.0.2");
         return;
-    }
-    let bad = spawn_on(&second, SimShape::CloseAfterHello);
+    };
+    let good = spawn_on(good, SimShape::PlainHttp);
+    let bad = spawn_on(bad, SimShape::CloseAfterHello);
     let out = dcert_bin()
         .args(["diagnose", "--format", "json", "--read-timeout", "1", "--repeat", "2"])
         .arg(target(good))

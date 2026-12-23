@@ -554,8 +554,11 @@ fn build_connector(opts: &ConnectorOptions<'_>) -> Result<(SslConnector, VerifyC
         debug_log!(debug, "Client certificate and key verified");
     } else if let Some(p12_path) = identity.pkcs12_path {
         debug_log!(debug, "Loading PKCS12 client identity: {}", p12_path);
-        let p12_data =
-            std::fs::read(p12_path).map_err(|e| anyhow::anyhow!("Failed to read PKCS12 file '{p12_path}': {e}"))?;
+        let p12_data = crate::fileio::read_capped(
+            std::path::Path::new(p12_path),
+            crate::limits::MAX_INPUT_FILE_BYTES,
+            "PKCS12 file",
+        )?;
         let pkcs12 = openssl::pkcs12::Pkcs12::from_der(&p12_data)
             .map_err(|e| anyhow::anyhow!("Failed to parse PKCS12 file '{p12_path}': {e}"))?;
         let parsed = pkcs12

@@ -302,8 +302,8 @@ impl KnowledgeBase {
     pub fn load(extra: Option<&Path>) -> Result<Self> {
         let mut kb = Self::builtin()?;
         if let Some(path) = extra {
-            let text = std::fs::read_to_string(path)
-                .with_context(|| format!("failed to read knowledge base file {}", path.display()))?;
+            let text =
+                crate::fileio::read_capped_string(path, crate::limits::MAX_INPUT_FILE_BYTES, "knowledge base file")?;
             let other =
                 Self::parse(&text).with_context(|| format!("invalid knowledge base file {}", path.display()))?;
             kb.merge(other);

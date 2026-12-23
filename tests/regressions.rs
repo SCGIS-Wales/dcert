@@ -427,3 +427,54 @@ fn mcp_refuses_an_unknown_mode() {
     assert!(!output.status.success());
     assert!(stderr.contains("grpc"), "{stderr}");
 }
+
+/// The CLI must refuse `path` at once instead of reading it for ever.
+#[cfg(unix)]
+fn assert_refused_at_once(args: &[&str]) {
+    let started = std::time::Instant::now();
+    let mut child = dcert_bin()
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("failed to run dcert");
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > std::time::Duration::from_secs(5) {
+            child.kill().unwrap();
+            panic!("dcert {args:?} did not finish");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains("not a regular file"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn devices_and_fifos_are_refused_as_input_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("fifo");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let fifo = fifo.to_str().unwrap();
+    let cert = test_data("valid.pem");
+    let cert = cert.to_str().unwrap();
+    assert_refused_at_once(&["check", "/dev/zero"]);
+    assert_refused_at_once(&["check", fifo]);
+    assert_refused_at_once(&["csr", "validate", fifo]);
+    assert_refused_at_once(&["verify-key", cert, "--key", "/dev/zero"]);
+    assert_refused_at_once(&["verify-key", fifo, "--key", fifo]);
+    assert_refused_at_once(&["check", "https://127.0.0.1:1", "--data-file", fifo]);
+    assert_refused_at_once(&["check", "https://127.0.0.1:1", "--headers-file", "/dev/zero"]);
+}
