@@ -140,6 +140,29 @@ fn generate_pki() -> TestPki {
     TestPki { ca, rsa, ecdsa }
 }
 
+/// A self signed certificate whose subject and issuer carry `common_name`.
+pub fn self_signed(common_name: &str) -> KeyPair {
+    let key = ecdsa_key();
+    let subject = name(common_name);
+    let mut builder = X509::builder().expect("x509 builder");
+    builder.set_version(2).expect("version");
+    builder.set_serial_number(&serial()).expect("serial");
+    builder.set_subject_name(&subject).expect("subject");
+    builder.set_issuer_name(&subject).expect("issuer");
+    builder.set_pubkey(&key).expect("pubkey");
+    builder
+        .set_not_before(&Asn1Time::days_from_now(0).expect("now"))
+        .expect("not before");
+    builder
+        .set_not_after(&Asn1Time::days_from_now(90).expect("later"))
+        .expect("not after");
+    builder.sign(&key, MessageDigest::sha256()).expect("sign");
+    KeyPair {
+        key,
+        cert: builder.build(),
+    }
+}
+
 fn issue_leaf(ca: &KeyPair, key: PKey<Private>) -> KeyPair {
     let mut builder = X509::builder().expect("x509 builder");
     builder.set_version(2).expect("version");
