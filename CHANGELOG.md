@@ -35,6 +35,9 @@ nothing (documentation, plans) do not cut a release and wait under
   Before, requests without a valid token could fill the slots and delay other clients.
 - On Windows the total time limit of a probe (`--timeout` plus `--read-timeout`) now also
   ends an exchange with a server that keeps sending one byte at a time.
+- A suffix in `DCERT_MCP_ALLOWED_TARGETS` or `DCERT_ALLOWED_TARGETS` that is not a valid name,
+  such as `*.a b`, is refused at startup. Before, `dcert-mcp` started and then every tool
+  call failed.
 
 ## 4.0.20 (2026-12-23)
 

@@ -138,6 +138,54 @@ jobs:
       - name: Cargo test (CLI, no default features)
         run: cargo test --verbose --no-default-features --lib
 
+  # Line coverage of the Rust tests. It reports only and has no floor yet.
+  coverage:
+    name: Coverage (Rust)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          components: llvm-tools-preview
+
+      - name: Cache cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: coverage-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: coverage-cargo-
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Measure
+        run: cargo llvm-cov --locked --features mcp --lcov --output-path lcov.info
+
+      - name: Summary
+        run: |
+          cargo llvm-cov report --summary-only | tee coverage.txt
+          { echo '```'; grep -E "^(Filename|TOTAL)" coverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-coverage
+          path: lcov.info
+
   # The same tests on the other two platforms a release is built for. No other
   # job depends on this one yet, so a failure here does not stop a release.
   test-cross:

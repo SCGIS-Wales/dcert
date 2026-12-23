@@ -3545,3 +3545,45 @@ fn startup_warns_when_request_timeout_is_below_subprocess_budget() {
         "{warning}"
     );
 }
+
+mod argument_properties {
+    use super::inject_flags;
+    use proptest::prelude::*;
+
+    fn argument() -> impl Strategy<Value = String> {
+        prop_oneof![
+            any::<String>(),
+            prop::sample::select(vec![
+                "--",
+                "--debug",
+                "--timeout",
+                "--timeout=3",
+                "--read-timeout",
+                "https://x",
+                "-",
+            ])
+            .prop_map(ToString::to_string),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// What follows the first `--` is a target and must stay one: kept in
+        /// order, at the end, with nothing added behind it.
+        #[test]
+        fn targets_stay_behind_the_separator(
+            subcommand in prop::sample::select(vec!["check", "vault", "kb", "verify-key", "policy", ""]),
+            rest in proptest::collection::vec(argument(), 0..8),
+            debug in any::<bool>(),
+        ) {
+            let args: Vec<String> = std::iter::once(subcommand.to_string()).chain(rest).collect();
+            let full = inject_flags(&args, debug, "10", "5");
+            let split = args.iter().position(|a| a == "--").unwrap_or(args.len());
+            prop_assert!(full.ends_with(&args[split..]));
+            prop_assert!(full.starts_with(&args[..split]));
+            let added = &full[split..full.len() - (args.len() - split)];
+            prop_assert!(added.iter().all(|a| a != "--"));
+        }
+    }
+}

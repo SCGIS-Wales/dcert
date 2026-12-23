@@ -1986,3 +1986,80 @@ mod tests {
         assert!(!is_client_auth_required("TCP connection refused"));
     }
 }
+
+/// Properties of the HTTP reader for any bytes a peer may send.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod response_properties {
+    use super::{HttpResponseCapture, read_http_response_checked};
+    use proptest::prelude::*;
+
+    const HEAD_LIMIT: usize = 64 * 1024;
+    const CHUNK: usize = 4096;
+
+    /// A peer that hands out `data` at most `step` bytes at a time.
+    struct Peer {
+        data: std::io::Cursor<Vec<u8>>,
+        step: usize,
+    }
+
+    impl std::io::Read for Peer {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(self.step);
+            self.data.read(&mut buf[..n])
+        }
+    }
+
+    /// A response with a plausible head and a body whose stated length or
+    /// chunk sizes are often wrong.
+    fn response() -> impl Strategy<Value = Vec<u8>> {
+        (
+            "HTTP/1\\.[01] [0-9]{0,6}( [ -~]{0,16})?",
+            proptest::collection::vec("[A-Za-z-]{0,10}:[ -~]{0,20}", 0..6),
+            prop_oneof![
+                Just(String::new()),
+                any::<u64>().prop_map(|n| format!("Content-Length: {n}\r\n")),
+                (0usize..300).prop_map(|n| format!("content-length:{n}\r\n")),
+                Just("Transfer-Encoding: chunked\r\n".to_string()),
+            ],
+            proptest::collection::vec(
+                (any::<u32>(), proptest::collection::vec(any::<u8>(), 0..200))
+                    .prop_map(|(size, data)| [format!("{size:x}\r\n").into_bytes(), data, b"\r\n".to_vec()].concat()),
+                0..5,
+            ),
+        )
+            .prop_map(|(status, headers, length, chunks)| {
+                let headers: String = headers.iter().map(|h| format!("{h}\r\n")).collect();
+                [
+                    format!("{status}\r\n{headers}{length}\r\n").into_bytes(),
+                    chunks.concat(),
+                ]
+                .concat()
+            })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn any_response_is_read_within_its_limits(
+            data in prop_oneof![proptest::collection::vec(any::<u8>(), 0..=HEAD_LIMIT), response()],
+            step in 1usize..=CHUNK,
+            limit in 0usize..1024,
+        ) {
+            let size = data.len();
+            let peer_data = data.clone();
+            let mut peer = Peer { data: std::io::Cursor::new(data), step };
+            let (raw, error) = read_http_response_checked(&mut peer, 5, limit);
+            prop_assert!(error.is_none());
+            prop_assert!(raw.len() <= size);
+            prop_assert_eq!(&raw[..], &peer_data[..raw.len()]);
+            // Nothing is buffered past a full head, the body limit and the
+            // chunk that crossed it.
+            prop_assert!(raw.len() <= HEAD_LIMIT + limit + 2 * CHUNK);
+
+            let capture = HttpResponseCapture::parse(&raw, limit);
+            prop_assert!(capture.body.len() <= limit);
+        }
+    }
+}

@@ -135,16 +135,18 @@ impl Rule {
         if let Some(ip) = host_ip(&entry) {
             return Ok(Self::Ip(ip));
         }
-        if let Some(suffix) = entry.strip_prefix("*.") {
-            return Ok(Self::Suffix(format!(".{suffix}")));
-        }
-        if entry.starts_with('.') {
-            return Ok(Self::Suffix(entry));
-        }
-        if entry
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_')
-        {
+        // A suffix obeys the rule for names too: anything else could never
+        // match, and would not read back the same in a child process.
+        let is_name = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_')
+        };
+        if let Some(suffix) = entry.strip_prefix("*.").or_else(|| entry.strip_prefix('.')) {
+            if is_name(suffix) {
+                return Ok(Self::Suffix(format!(".{suffix}")));
+            }
+        } else if is_name(&entry) {
             return Ok(Self::Host(entry));
         }
         Err(format!("'{raw}' is not a hostname, suffix, IP address or CIDR range"))
@@ -484,6 +486,21 @@ mod tests {
             "2002:101:101::1",
         ] {
             assert!(p.check_with(ip, 443, no_dns).is_ok(), "{ip}");
+        }
+    }
+
+    /// Found by `an_accepted_policy_survives_the_trip_to_a_child`.
+    #[test]
+    fn a_suffix_that_is_not_a_name_is_refused() {
+        for entry in ["*. .", ".x .", "*.a b", ".a:443", "*.*.example.com"] {
+            let err = DestinationPolicy::parse(Some(entry), None, false, A, D).expect_err(entry);
+            assert!(err.starts_with(A), "{entry}: {err}");
+        }
+        for entry in ["*.example.com", ".example.com", ".example.com.", " .a_b "] {
+            assert!(
+                DestinationPolicy::parse(Some(entry), None, false, A, D).is_ok(),
+                "{entry}"
+            );
         }
     }
 
