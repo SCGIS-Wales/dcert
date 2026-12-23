@@ -10,6 +10,8 @@ nothing (documentation, plans) do not cut a release and wait under
 
 ## Unreleased
 
+## 4.0.18 (2026-12-23)
+
 ### Changed
 
 - **Breaking for short tokens:** `dcert-mcp` in HTTP mode refuses to start when
