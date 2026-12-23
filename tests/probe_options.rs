@@ -6,7 +6,7 @@
 mod support;
 
 use std::path::{Path, PathBuf};
-use support::{Identity, TlsServer, dcert_bin, json_output, test_data, test_pki};
+use support::{Identity, TlsServer, dcert_bin, json_output, test_data, test_pki, verify_key_dir};
 
 /// Write the test CA and the RSA leaf key into `dir`.
 fn write_pki(dir: &Path) -> (PathBuf, PathBuf) {
@@ -81,12 +81,13 @@ fn verify_key_over_starttls() {
 
 #[test]
 fn verify_key_rejects_handshake_report_flags() {
+    let fixtures = verify_key_dir();
     let output = dcert_bin()
         .args([
             "verify-key",
-            test_data("verify-key-discovery/server.crt").to_str().unwrap(),
+            fixtures.path().join("server.crt").to_str().unwrap(),
             "--key",
-            test_data("verify-key-discovery/server.key").to_str().unwrap(),
+            fixtures.path().join("server.key").to_str().unwrap(),
             "--pq-probe",
         ])
         .output()

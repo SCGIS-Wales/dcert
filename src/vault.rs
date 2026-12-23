@@ -2892,9 +2892,10 @@ mod tests {
     }
 
     fn server_pair() -> (String, String) {
+        let pair = crate::testutil::fixture_pair();
         (
-            fs::read_to_string("tests/data/verify-key-discovery/server.crt").unwrap(),
-            fs::read_to_string("tests/data/verify-key-discovery/server.key").unwrap(),
+            String::from_utf8(pair.cert.to_pem().unwrap()).unwrap(),
+            String::from_utf8(pair.key.private_key_to_pem_pkcs8().unwrap()).unwrap(),
         )
     }
 

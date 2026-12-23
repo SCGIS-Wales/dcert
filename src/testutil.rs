@@ -148,7 +148,37 @@ pub const HOSTILE_CN_ESCAPED: &str = "evil\\u{1b}]0;pwned\\u{7}.example";
 
 /// A self signed certificate whose subject and issuer carry `common_name`.
 pub fn self_signed(common_name: &str) -> KeyPair {
-    let key = ecdsa_key();
+    self_signed_with(ecdsa_key(), common_name)
+}
+
+/// The self signed RSA pair of [`Identity::Fixture`], generated once.
+pub fn fixture_pair() -> &'static KeyPair {
+    static PAIR: OnceLock<KeyPair> = OnceLock::new();
+    PAIR.get_or_init(|| self_signed_with(rsa_key(), TEST_SERVER_CN))
+}
+
+/// A directory for the discovery mode of `verify-key`: the matching pairs
+/// `server.crt` with `server.key` ([`fixture_pair`]) and `app.pem` with
+/// `app.key`, and `orphan.pem` without a key. Removed on drop.
+pub fn verify_key_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("fixture directory");
+    let write = |name: &str, pem: Vec<u8>| std::fs::write(dir.path().join(name), pem).expect("write fixture");
+    let app = self_signed("test-app");
+    for (pair, cert, key) in [
+        (fixture_pair(), "server.crt", "server.key"),
+        (&app, "app.pem", "app.key"),
+    ] {
+        write(cert, pair.cert.to_pem().expect("certificate to PEM"));
+        write(key, pair.key.private_key_to_pem_pkcs8().expect("key to PEM"));
+    }
+    write(
+        "orphan.pem",
+        self_signed("test-orphan").cert.to_pem().expect("certificate to PEM"),
+    );
+    dir
+}
+
+fn self_signed_with(key: PKey<Private>, common_name: &str) -> KeyPair {
     let subject = name(common_name);
     let mut builder = X509::builder().expect("x509 builder");
     builder.set_version(2).expect("version");
@@ -225,7 +255,7 @@ fn issue_leaf(ca: &KeyPair, key: PKey<Private>) -> KeyPair {
 /// The server certificate and key a harness server presents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Identity {
-    /// The committed `tests/data/verify-key-discovery` fixture (self signed RSA).
+    /// [`fixture_pair`], self signed RSA.
     Fixture,
     /// Generated RSA 2048 leaf issued by the test CA.
     Rsa,
@@ -451,18 +481,7 @@ impl TlsServerBuilder {
     fn acceptor(&self) -> SslAcceptor {
         let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).expect("acceptor builder");
         match self.identity {
-            Identity::Fixture => {
-                let key = PKey::private_key_from_pem(
-                    &std::fs::read(test_data("verify-key-discovery/server.key")).expect("read fixture key"),
-                )
-                .expect("parse fixture key");
-                let cert = X509::from_pem(
-                    &std::fs::read(test_data("verify-key-discovery/server.crt")).expect("read fixture cert"),
-                )
-                .expect("parse fixture cert");
-                builder.set_certificate(&cert).expect("fixture cert");
-                builder.set_private_key(&key).expect("fixture key");
-            }
+            Identity::Fixture => use_pair(&mut builder, fixture_pair()),
             Identity::Rsa => use_pair(&mut builder, &test_pki().rsa),
             Identity::Ecdsa => use_pair(&mut builder, &test_pki().ecdsa),
             Identity::Both => {

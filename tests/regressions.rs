@@ -7,7 +7,7 @@ mod support;
 use openssl::ssl::SslVersion;
 use support::{
     ClientAuthMode, HOSTILE_CN, HOSTILE_CN_ESCAPED, Identity, TEST_SERVER_CN, TlsServer, csr_pem, dcert_bin,
-    json_output, self_signed, spawn_fake_proxy, test_data,
+    json_output, self_signed, spawn_fake_proxy, test_data, verify_key_dir,
 };
 
 #[test]
@@ -30,6 +30,7 @@ fn starttls_with_a_bare_host_dials_the_host_not_a_url() {
 
 #[test]
 fn starttls_presents_the_configured_client_certificate() {
+    let fixtures = verify_key_dir();
     let server = TlsServer::builder()
         .starttls_smtp()
         .versions(Some(SslVersion::TLS1_2), Some(SslVersion::TLS1_2))
@@ -42,9 +43,9 @@ fn starttls_presents_the_configured_client_certificate() {
             "smtp",
             "--no-verify",
             "--client-cert",
-            test_data("verify-key-discovery/server.crt").to_str().unwrap(),
+            fixtures.path().join("server.crt").to_str().unwrap(),
             "--client-key",
-            test_data("verify-key-discovery/server.key").to_str().unwrap(),
+            fixtures.path().join("server.key").to_str().unwrap(),
             "--format",
             "json",
         ])
