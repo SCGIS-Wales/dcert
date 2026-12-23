@@ -24,6 +24,8 @@ Both transports are served by the `rmcp` SDK, so the HTTP transport exposes the 
 | `Host` header allowlist (DNS rebinding) | loopback names and the bind address | `DCERT_MCP_ALLOWED_HOSTS` |
 | `Origin` validation | every request carrying an `Origin` is rejected | `DCERT_MCP_ALLOWED_ORIGINS` |
 | Concurrent request limit | 64 | `DCERT_MCP_MAX_CONCURRENT_REQUESTS` |
+| Requests waiting for a slot (then `503`) | 128 | `DCERT_MCP_MAX_QUEUED_REQUESTS` |
+| Requests in progress per client (then `429`) | 16 (`0` disables) | `DCERT_MCP_MAX_CONCURRENT_PER_CLIENT` |
 | Per-request timeout | 120 seconds | `DCERT_MCP_REQUEST_TIMEOUT` |
 | Request body limit | 1 MiB | `DCERT_MCP_MAX_BODY_BYTES` |
 | Authentication failures allowed per client address | 10 (`0` disables) | `DCERT_MCP_AUTH_FAILURE_LIMIT` |
@@ -107,7 +109,7 @@ Every authentication failure returns the same bare `401 Unauthorized` with a `WW
 ### Subprocess and File Access
 
 - The `dcert` subprocess is run with both pipes read concurrently, so output larger than the OS pipe buffer cannot deadlock the call, and output is capped while it streams
-- Secrets (certificate, keystore, truststore, CSR and Vault PFX passphrases) travel to the subprocess in its environment, never in `argv`, so they do not appear in `ps` or `/proc/<pid>/cmdline`. HTTP headers (which often carry bearer tokens or API keys) and request bodies go through private temporary files (mode 0600) passed as `--headers-file` and `--data-file`, and the server's own `DCERT_MCP_*` settings, such as `DCERT_MCP_AUTH_TOKEN`, are removed from the child's environment
+- Secrets (certificate, keystore, truststore, CSR and Vault PFX passphrases) travel to the subprocess in its environment, never in `argv`, so they do not appear in `ps` or `/proc/<pid>/cmdline`. HTTP headers (which often carry bearer tokens or API keys) and request bodies go through private temporary files (mode 0600) passed as `--headers-file` and `--data-file`, and the server's own `DCERT_MCP_*` settings, such as `DCERT_MCP_AUTH_TOKEN`, are removed from the child's environment. `VAULT_*` variables, including `VAULT_TOKEN`, reach only the children that run `dcert vault`
 - `--help` never prints the value of a secret or proxy environment variable (`hide_env_values`), and every error that quotes a proxy URL masks its credentials, even when the URL does not parse
 - Every tool parameter that reaches `argv` is validated: no leading `-`, no control characters, bounded length
 - Destination policy (server side request forgery): `DCERT_MCP_DENY_PRIVATE_TARGETS` (default `1` in HTTP mode, `0` in stdio mode) refuses loopback, RFC 1918, link local, carrier grade NAT, unique local IPv6 and the cloud metadata addresses `169.254.169.254` and `fd00:ec2::254`. `DCERT_MCP_ALLOWED_TARGETS` (hostnames, `.suffix` patterns, IPs and CIDRs) restricts tool calls to the listed destinations and overrides the private range denial for them. The server checks the `target`, `connect_to`, `resolve` and `proxy` of every call, resolving hostnames, before a child starts. It passes the effective policy to the child as `DCERT_ALLOWED_TARGETS` and `DCERT_DENY_PRIVATE_TARGETS`, and the CLI enforces it again on the address each socket actually dials and on AIA issuer URLs followed by `resolve_issuers` (redirects are not followed while the policy restricts anything). A second resolution that lands on a private address (DNS rebinding) is therefore refused for direct connections. Through a forward proxy the proxy resolves the target, so network egress controls remain the strongest defence there.
@@ -172,6 +174,8 @@ Every authentication failure returns the same bare `401 Unauthorized` with a `WW
 | `DCERT_MCP_SCOPE_WRITE` / `DCERT_MCP_SCOPE_READ` / `DCERT_MCP_SCOPE_<TOOL>` | Scopes or roles required per tool class or per tool (needs OIDC) |
 | `DCERT_MCP_JWKS_TTL` | JWKS cache lifetime in seconds (default: 3600, range: 60 to 86400) |
 | `DCERT_MCP_MAX_CONCURRENT_REQUESTS` | Concurrent in flight HTTP requests (default: 64, range: 1 to 1024) |
+| `DCERT_MCP_MAX_QUEUED_REQUESTS` | Requests that may wait for a slot before a 503 is answered (default: 128, range: 0 to 4096) |
+| `DCERT_MCP_MAX_CONCURRENT_PER_CLIENT` | Requests one client may have in progress before a 429 is answered (default: 16, range: 0 to 1024; `0` disables). A client is the token subject with OIDC, else the client address (IPv6: per /64). Clients behind one reverse proxy share an address, so raise it there |
 | `DCERT_MCP_REQUEST_TIMEOUT` | Per request timeout in seconds (default: 120, range: 1 to 3600) |
 | `DCERT_MCP_MAX_BODY_BYTES` | Largest accepted request body (default: 1048576, range: 1024 to 16777216) |
 | `DCERT_MCP_FILE_ROOT` | Directories file parameters and file targets are confined to (default: the working directory); the first is the child's working directory |
@@ -179,6 +183,7 @@ Every authentication failure returns the same bare `401 Unauthorized` with a `WW
 | `DCERT_MCP_DENY_PRIVATE_TARGETS` | `1` refuses private, loopback, link local and metadata destinations (default: `1` in HTTP mode, `0` in stdio mode) |
 | `DCERT_MCP_VAULT_ADDR_ALLOWLIST` | Vault addresses a tool call may target; also the addresses that may receive the server's own Vault token |
 | `DCERT_MCP_VAULT_ALLOW_SKIP_VERIFY` | Set to `1` to let a tool call disable Vault TLS verification |
+| `DCERT_MCP_MARK_UNTRUSTED` | `1` puts a note at the top of the stderr section of a tool result, which says that the text can come from the probed endpoint and is data, not instructions (default: off) |
 | `DCERT_MCP_MODE` / `DCERT_MCP_ADDR` | Transport (`stdio` or `http`) and HTTP bind address |
 | `DCERT_MCP_TIMEOUT` / `DCERT_MCP_CONNECTION_TIMEOUT` / `DCERT_MCP_READ_TIMEOUT` | Subprocess, TCP connect and read timeouts in seconds |
 | `DCERT_MCP_DEBUG` | `1` passes `--debug` to every `dcert` subprocess (debug output masks secrets) |
@@ -217,13 +222,15 @@ Every release publishes `SHA256SUMS` over all assets and two CycloneDX SBOMs, on
 
 ```bash
 cosign verify ghcr.io/scgis-wales/dcert@<digest> \
-  --certificate-identity-regexp 'https://github.com/SCGIS-Wales/dcert/' \
+  --certificate-identity https://github.com/SCGIS-Wales/dcert/.github/workflows/ci.yml@refs/heads/main \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 All GitHub Actions are pinned to commit SHAs.
 
 ### Release publishing
+
+The jobs that tag a release, push the container image, write the GitHub release, update the Homebrew tap and push to Chocolatey run in the GitHub environment `release`. Secrets stored in that environment are not visible to any other job, and required reviewers can be added to it.
 
 Both PyPI projects are published from `.github/workflows/ci.yml` with PyPI trusted publishing (OIDC). No PyPI API token exists in the repository or its secrets.
 

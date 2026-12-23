@@ -1,0 +1,469 @@
+name: Checks
+
+# Checks that no release job waits for. They are apart from ci.yml so that the
+# release pipeline holds only what a release needs; every publishing job stays
+# there, because PyPI trusts that file name.
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  # Pull requests that change only documentation (scripts/release_paths.yaml,
+  # the same list that skips a release) skip the build and test jobs below,
+  # so a README or docs/ fix can merge in minutes. Pushes always run them.
+  # ci.yml has the same job: a job cannot depend on one in another workflow.
+  changes:
+    name: Changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Classify the change
+        id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          pip install --quiet pyyaml click
+          # release_paths.py writes release=true|false; anything it cannot
+          # classify counts as code.
+          if python scripts/ci/release_paths.py --before "$BASE" --after "$HEAD" --title "" | grep -q '^release=false'; then
+            echo "Documentation only: skipping the build and test jobs."
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Line coverage of the Rust tests. It reports only and has no floor yet.
+  coverage:
+    name: Coverage (Rust)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          components: llvm-tools-preview
+
+      - name: Cache cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: coverage-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: coverage-cargo-
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Measure
+        run: cargo llvm-cov --locked --features mcp --lcov --output-path lcov.info
+
+      - name: Summary
+        run: |
+          cargo llvm-cov report --summary-only | tee coverage.txt
+          { echo '```'; grep -E "^(Filename|TOTAL)" coverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-coverage
+          path: lcov.info
+
+  # The same tests on the other two platforms a release is built for. No other
+  # job depends on this one yet, so a failure here does not stop a release.
+  test-cross:
+    name: Test (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ macos-latest, windows-latest ]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
+      # OpenSSL 3.5 LTS is built from the official source with Perl and NASM
+      # (Strawberry Perl ships on the runner image) in an MSVC environment;
+      # see scripts/ci/build_openssl_windows.ps1 and scripts/openssl_floor.yaml.
+      - name: Install NASM
+        if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@72793074d3c8cdda771dba85f6deafe00623038b # v1.5.2
+
+      - name: MSVC developer environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+
+      - name: Verify build prerequisites
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          where.exe nasm
+          where.exe perl
+          where.exe nmake
+
+      - name: Set up Python
+        if: runner.os == 'Windows'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Restore the OpenSSL build
+        if: runner.os == 'Windows'
+        id: openssl-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\openssl
+          key: openssl-windows-${{ hashFiles('scripts/openssl_floor.yaml', 'scripts/ci/build_openssl_windows.ps1') }}
+
+      - name: Build OpenSSL from the pinned source
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          pip install pyyaml click
+          ./scripts/ci/build_openssl_windows.ps1 -Prefix "$env:RUNNER_TEMP\openssl"
+
+      - name: OpenSSL from Homebrew
+        if: runner.os == 'macOS'
+        run: echo "OPENSSL_DIR=/opt/homebrew/opt/openssl@3" >> "$GITHUB_ENV"
+
+      - name: Cache cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: test-cross-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: test-cross-${{ runner.os }}-
+
+      - name: Cargo test (CLI, default features)
+        run: cargo test --locked --no-fail-fast
+
+      - name: Cargo test (MCP server, --features mcp)
+        if: success() || failure()
+        run: cargo test --locked --no-fail-fast --features mcp
+
+  # The Linux release binary is built on ubuntu 22.04 (OpenSSL 3.0 headers)
+  # and the Docker image runs it on debian trixie (OpenSSL 3.5). This job
+  # reproduces that pairing against a loopback ML-KEM server and asserts the
+  # negotiated group is named.
+  # The binary resolves SSL_get0_group_name at run time (plan PR 2.6), so
+  # this pairing must name the group; the job is required.
+  pq-shipped-binary:
+    name: Shipped binary on OpenSSL 3.5 (debian trixie)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev
+
+      # Only the registry is cached: a restored target/ once handed this job a
+      # binary that did not contain the commit under test.
+      - name: Cache cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-22.04-pq-shipped-registry-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-22.04-pq-shipped-registry-
+
+      - name: Build the release binary as build-linux does
+        run: cargo build --release --bin dcert
+
+      - name: Probe a loopback ML-KEM server inside debian:trixie
+        run: |
+          docker run --rm \
+            -v "$PWD/target/release/dcert:/usr/local/bin/dcert:ro" \
+            -v "$PWD/scripts/ci/pq_shipped_binary.sh:/pq_shipped_binary.sh:ro" \
+            debian:trixie bash /pq_shipped_binary.sh
+
+  # Lints every workflow, including the online check for actions with
+  # published advisories. Findings below "low" (informational notes) do not fail.
+  workflow-lint:
+    name: Workflow lint (zizmor)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Run zizmor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pip install zizmor==1.32.0
+          zizmor --min-severity low --gh-token "$GH_TOKEN" .github/workflows/
+
+  # New or changed dependencies in a pull request are checked against the
+  # advisory database before they merge.
+  dependency-review:
+    name: Dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Dependency review
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+
+  wheel-builder-test:
+    name: Wheel builder test
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: pip install pytest pyyaml click
+
+      - name: Run wheel builder tests
+        run: >-
+          pytest -v scripts/test_build_wheels.py scripts/test_sync_defaults.py
+          scripts/test_gen_cipher_table.py scripts/test_fetch_aws_tls_policies.py
+          scripts/test_check_cli_deps.py scripts/test_check_openssl_floor.py scripts/test_check_exceptions.py scripts/test_openssl_pin.py
+          scripts/test_dcert_wheel.py scripts/test_dcert_mcp_wheel.py scripts/test_extras_requirements.py scripts/test_openssl_upstream.py
+          scripts/test_release_paths.py scripts/test_check_docs_commands.py scripts/test_release_check.py
+          scripts/test_gen_trust_anchors.py scripts/test_gen_root_stores.py scripts/test_check_display_safe.py
+
+      # The embedded trust anchors (src/trust_anchors/) match their sources:
+      # the Mozilla email set regenerates from the pinned NSS certdata.txt
+      # and every X9 file has the fingerprint DigiCert publishes.
+      - name: Embedded trust anchors match their sources
+        run: python scripts/gen_trust_anchors.py --check
+
+  # Links in the Markdown documents, including anchors inside the README.
+  # Hosts that refuse automated requests are excluded in .lycheeignore.
+  # Links into this repository's main branch are checked against the
+  # checkout, so a pull request that adds a file and links to it passes,
+  # and a link to a file that does not exist fails.
+  links:
+    name: Documentation links
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check links
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          fail: true
+          args: >-
+            --no-progress --include-fragments --max-retries 3 --retry-wait-time 5
+            --accept 200..=299,403,429
+            --remap 'https://github\.com/SCGIS-Wales/dcert/(?:tree|blob)/main/(.*) file://${{ github.workspace }}/$1'
+            './*.md' 'docs/**/*.md' 'python/**/*.md' 'kb/**/*.md'
+
+  # Integration test for the Chocolatey package. Packs the package against the
+  # latest published release, installs it, verifies dcert.exe / dcert-mcp.exe
+  # run from the generated PATH shims, then uninstalls and verifies cleanup.
+  # Runs on every push/PR (NOT gated on a new tag) so the install/uninstall
+  # scripts are exercised before they ship. The new version under development
+  # has no release yet, so this smoke-tests the scripts against the most recent
+  # real release — which is exactly what changes in a packaging PR.
+  test-chocolatey-package:
+    name: Test Chocolatey package (install/uninstall)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      # The newest release that already carries the Windows zip. A tag alone
+      # is not enough: the release pipeline pushes the tag before it uploads
+      # the assets, and a run that starts in between would download nothing.
+      - name: Resolve latest released version
+        id: ver
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $null
+          $releases = gh release list --repo "${{ github.repository }}" --limit 10 --exclude-drafts --json tagName |
+            ConvertFrom-Json
+          foreach ($release in $releases) {
+            if ($release.tagName -notmatch '^v\d+\.\d+\.\d+$') { continue }
+            $assets = (gh release view $release.tagName --repo "${{ github.repository }}" --json assets |
+              ConvertFrom-Json).assets.name
+            if ($assets -contains 'dcert-x86_64-pc-windows-msvc.zip') { $tag = $release.tagName; break }
+          }
+          if (-not $tag) {
+            Write-Host "::notice::No release tag found — skipping Chocolatey install test."
+            "skip=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            exit 0
+          }
+          $version = $tag.TrimStart('v')
+          Write-Host "Latest released version: $version (tag $tag)"
+          "skip=false"       | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Download release zip and compute SHA256
+        if: steps.ver.outputs.skip == 'false'
+        id: sha
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = "${{ steps.ver.outputs.version }}"
+          $url = "https://github.com/SCGIS-Wales/dcert/releases/download/v$version/dcert-x86_64-pc-windows-msvc.zip"
+          $zip = "dcert-windows.zip"
+          Write-Host "Downloading $url"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          Write-Host "sha256=$hash"
+          "sha=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      # Mirrors the templating in create-chocolatey-package: substitute the
+      # version + checksum placeholders into the checked-out package files.
+      - name: Template nuspec and install script
+        if: steps.ver.outputs.skip == 'false'
+        shell: pwsh
+        run: |
+          $version = "${{ steps.ver.outputs.version }}"
+          $sha = "${{ steps.sha.outputs.sha }}"
+          $files = @(
+            "packaging/chocolatey/dcert.nuspec",
+            "packaging/chocolatey/tools/chocolateyInstall.ps1"
+          )
+          foreach ($f in $files) {
+            (Get-Content $f) -replace '__VERSION__', $version -replace '__SHA256__', $sha | Set-Content $f
+          }
+
+      - name: Choco pack
+        if: steps.ver.outputs.skip == 'false'
+        shell: pwsh
+        run: choco pack packaging/chocolatey/dcert.nuspec --outputdirectory dist-choco
+
+      - name: Choco install from local source
+        if: steps.ver.outputs.skip == 'false'
+        shell: pwsh
+        run: choco install dcert --source "dist-choco" --yes --no-progress
+
+      - name: Verify installed binaries run
+        if: steps.ver.outputs.skip == 'false'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module "$env:ChocolateyInstall\helpers\chocolateyProfile.psm1"
+          refreshenv
+          foreach ($exe in @('dcert', 'dcert-mcp')) {
+            Write-Host "Checking $exe --version ..."
+            $out = & $exe --version 2>&1 | Out-String
+            Write-Host $out
+            if ($LASTEXITCODE -ne 0) { throw "$exe --version exited with code $LASTEXITCODE" }
+          }
+          Write-Host "Both binaries run from the Chocolatey shims."
+
+      - name: Choco uninstall and verify cleanup
+        if: steps.ver.outputs.skip == 'false'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          choco uninstall dcert --yes
+          if ($LASTEXITCODE -ne 0) { throw "choco uninstall exited with code $LASTEXITCODE" }
+          foreach ($exe in @('dcert.exe', 'dcert-mcp.exe')) {
+            $shim = Join-Path "$env:ChocolateyInstall\bin" $exe
+            if (Test-Path $shim) { throw "Shim still present after uninstall: $shim" }
+          }
+          Write-Host "Uninstall verified — shims removed."

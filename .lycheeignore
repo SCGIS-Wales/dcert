@@ -1,4 +1,4 @@
-# URLs lychee must not fetch (scripts: the "links" job in ci.yml).
+# URLs lychee must not fetch (scripts: the "links" job in checks.yml).
 # Documentation placeholders and private addresses
 ^https?://([a-z0-9-]+\.)*example\.(com|org|net|invalid)
 ^https?://([a-z0-9-]+\.)*example\.corp

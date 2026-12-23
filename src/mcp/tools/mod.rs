@@ -36,7 +36,14 @@ pub(crate) fn reply(
     ok_codes: &[i32],
 ) -> Result<CallToolResult, ErrorData> {
     match outcome {
-        Ok((stdout, stderr, code)) => ok_text(crate::exec::format_tool_output(stdout, &stderr, code, banner, ok_codes)),
+        Ok((stdout, stderr, code)) => ok_text(crate::exec::format_tool_output(
+            stdout,
+            &stderr,
+            code,
+            banner,
+            ok_codes,
+            crate::exec::mark_untrusted(),
+        )),
         Err(e) => ok_error(e),
     }
 }

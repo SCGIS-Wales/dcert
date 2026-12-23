@@ -174,55 +174,6 @@ jobs:
       - name: Cargo check on the MSRV (MCP server)
         run: cargo +1.91 check --all-targets --locked --features mcp
 
-  # The Linux release binary is built on ubuntu 22.04 (OpenSSL 3.0 headers)
-  # and the Docker image runs it on debian trixie (OpenSSL 3.5). This job
-  # reproduces that pairing against a loopback ML-KEM server and asserts the
-  # negotiated group is named.
-  # The binary resolves SSL_get0_group_name at run time (plan PR 2.6), so
-  # this pairing must name the group; the job is required.
-  pq-shipped-binary:
-    name: Shipped binary on OpenSSL 3.5 (debian trixie)
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 45
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libssl-dev
-
-      # Only the registry is cached: a restored target/ once handed this job a
-      # binary that did not contain the commit under test.
-      - name: Cache cargo registry
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ runner.os }}-22.04-pq-shipped-registry-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-22.04-pq-shipped-registry-
-
-      - name: Build the release binary as build-linux does
-        run: cargo build --release --bin dcert
-
-      - name: Probe a loopback ML-KEM server inside debian:trixie
-        run: |
-          docker run --rm \
-            -v "$PWD/target/release/dcert:/usr/local/bin/dcert:ro" \
-            -v "$PWD/scripts/ci/pq_shipped_binary.sh:/pq_shipped_binary.sh:ro" \
-            debian:trixie bash /pq_shipped_binary.sh
-
   # The hosted Ubuntu runners still link OpenSSL 3.0, which cannot negotiate
   # ML-KEM. This job builds with the `vendored` feature (OpenSSL 3.6 from
   # openssl-src) so the RFC 10024 hybrid key exchange, the --pq-probe path and
@@ -335,50 +286,6 @@ jobs:
           path: sbom/*.cdx.json
           if-no-files-found: error
 
-  # Lints every workflow, including the online check for actions with
-  # published advisories. Findings below "low" (informational notes) do not fail.
-  workflow-lint:
-    name: Workflow lint (zizmor)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-
-      - name: Run zizmor
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          pip install zizmor==1.32.0
-          zizmor --min-severity low --gh-token "$GH_TOKEN" .github/workflows/
-
-  # New or changed dependencies in a pull request are checked against the
-  # advisory database before they merge.
-  dependency-review:
-    name: Dependency review
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Dependency review
-        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
-        with:
-          fail-on-severity: high
-
   # Lint, type and consistency checks for the build scripts and the dcert-mcp
   # requirements. The package's own lint and tests are in python-mcp below.
   python-lint:
@@ -411,7 +318,7 @@ jobs:
         run: ruff format --check ../../scripts
 
       - name: Mypy (build scripts)
-        run: mypy --strict ../../scripts/build_wheels.py ../../scripts/sync_defaults.py ../../scripts/gen_cipher_table.py ../../scripts/fetch_aws_tls_policies.py ../../scripts/check_cli_deps.py ../../scripts/check_openssl_floor.py ../../scripts/check_exceptions.py ../../scripts/ci/openssl_pin.py ../../scripts/ci/extras_requirements.py ../../scripts/ci/openssl_upstream.py ../../scripts/ci/release_paths.py ../../scripts/check_docs_commands.py ../../scripts/ci/release_check.py ../../scripts/gen_typed_tools.py ../../scripts/ci/pin_extras.py ../../scripts/gen_trust_anchors.py ../../scripts/gen_root_stores.py
+        run: mypy --strict ../../scripts/build_wheels.py ../../scripts/sync_defaults.py ../../scripts/gen_cipher_table.py ../../scripts/fetch_aws_tls_policies.py ../../scripts/check_cli_deps.py ../../scripts/check_openssl_floor.py ../../scripts/check_exceptions.py ../../scripts/check_display_safe.py ../../scripts/ci/openssl_pin.py ../../scripts/ci/extras_requirements.py ../../scripts/ci/openssl_upstream.py ../../scripts/ci/release_paths.py ../../scripts/check_docs_commands.py ../../scripts/ci/release_check.py ../../scripts/gen_typed_tools.py ../../scripts/ci/pin_extras.py ../../scripts/gen_trust_anchors.py ../../scripts/gen_root_stores.py
 
       - name: Defaults in step with src/limits.rs
         run: python ../../scripts/sync_defaults.py --check
@@ -479,41 +386,6 @@ jobs:
       - name: Run tests with coverage
         run: pytest -v
 
-  wheel-builder-test:
-    name: Wheel builder test
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-
-      - name: Install test dependencies
-        run: pip install pytest pyyaml click
-
-      - name: Run wheel builder tests
-        run: >-
-          pytest -v scripts/test_build_wheels.py scripts/test_sync_defaults.py
-          scripts/test_gen_cipher_table.py scripts/test_fetch_aws_tls_policies.py
-          scripts/test_check_cli_deps.py scripts/test_check_openssl_floor.py scripts/test_check_exceptions.py scripts/test_openssl_pin.py
-          scripts/test_dcert_wheel.py scripts/test_dcert_mcp_wheel.py scripts/test_extras_requirements.py scripts/test_openssl_upstream.py
-          scripts/test_release_paths.py scripts/test_check_docs_commands.py scripts/test_release_check.py
-          scripts/test_gen_trust_anchors.py scripts/test_gen_root_stores.py
-
-      # The embedded trust anchors (src/trust_anchors/) match their sources:
-      # the Mozilla email set regenerates from the pinned NSS certdata.txt
-      # and every X9 file has the fingerprint DigiCert publishes.
-      - name: Embedded trust anchors match their sources
-        run: python scripts/gen_trust_anchors.py --check
-
   # The documentation must match the binaries: every documented subcommand
   # and flag exists, every flag is documented, and the README tool table
   # equals the server's tools/list (scripts/check_docs_commands.py).
@@ -551,33 +423,6 @@ jobs:
 
       - name: Generated typed wrappers match the server's tools
         run: python scripts/gen_typed_tools.py --binary docs-bin/dcert-mcp --check
-
-  # Links in the Markdown documents, including anchors inside the README.
-  # Hosts that refuse automated requests are excluded in .lycheeignore.
-  # Links into this repository's main branch are checked against the
-  # checkout, so a pull request that adds a file and links to it passes,
-  # and a link to a file that does not exist fails.
-  links:
-    name: Documentation links
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Check links
-        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        with:
-          fail: true
-          args: >-
-            --no-progress --include-fragments --max-retries 3 --retry-wait-time 5
-            --accept 200..=299,403,429
-            --remap 'https://github\.com/SCGIS-Wales/dcert/(?:tree|blob)/main/(.*) file://${{ github.workspace }}/$1'
-            './*.md' 'docs/**/*.md' 'python/**/*.md' 'kb/**/*.md'
 
   # src/ciphers_table.rs is generated from the vendored IANA registry. The
   # table must regenerate byte for byte; a newer registry on iana.org is
@@ -715,6 +560,9 @@ jobs:
     name: Auto-tag release
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     needs: [ test, test-post-quantum, security-audit, msrv, cipher-table, tls-policy-catalogue ]
+    # `release` guards every job that holds a publishing secret or writes a
+    # release. The PyPI jobs keep the environment their trusted publisher names.
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1406,6 +1254,7 @@ jobs:
   docker:
     name: Build & Push Docker Image
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: [ auto-tag, build-linux, image-scan ]
@@ -1483,6 +1332,7 @@ jobs:
     name: Create Homebrew Formula
     if: needs.auto-tag.outputs.created == 'true'
     needs: [ auto-tag, build-linux, build-macos-intel, build-macos-arm ]
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1615,6 +1465,7 @@ jobs:
     name: Create GitHub Release
     if: needs.auto-tag.outputs.created == 'true'
     needs: [ auto-tag, test, security-audit, build-linux, build-macos-intel, build-macos-arm, build-windows, create-homebrew-formula, build-platform-wheels ]
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -1754,16 +1605,25 @@ jobs:
 
           \`\`\`bash
           # macOS (Intel)
-          curl -L https://github.com/${REPO}/releases/download/${TAG}/dcert-x86_64-apple-darwin.tar.gz | tar xz
-          chmod +x dcert dcert-mcp && sudo mv dcert dcert-mcp /usr/local/bin/
+          curl -fsSLO https://github.com/${REPO}/releases/download/${TAG}/dcert-x86_64-apple-darwin.tar.gz
+          # Verify the build provenance (needs the GitHub CLI)
+          gh attestation verify dcert-x86_64-apple-darwin.tar.gz --repo ${REPO}
+          tar xzf dcert-x86_64-apple-darwin.tar.gz
+          sudo install -m 0755 dcert dcert-mcp /usr/local/bin/
 
           # macOS (Apple Silicon)
-          curl -L https://github.com/${REPO}/releases/download/${TAG}/dcert-aarch64-apple-darwin.tar.gz | tar xz
-          chmod +x dcert dcert-mcp && sudo mv dcert dcert-mcp /usr/local/bin/
+          curl -fsSLO https://github.com/${REPO}/releases/download/${TAG}/dcert-aarch64-apple-darwin.tar.gz
+          # Verify the build provenance (needs the GitHub CLI)
+          gh attestation verify dcert-aarch64-apple-darwin.tar.gz --repo ${REPO}
+          tar xzf dcert-aarch64-apple-darwin.tar.gz
+          sudo install -m 0755 dcert dcert-mcp /usr/local/bin/
 
           # Linux (x86_64, glibc 2.34+)
-          curl -L https://github.com/${REPO}/releases/download/${TAG}/dcert-x86_64-unknown-linux-gnu.tar.gz | tar xz
-          chmod +x dcert dcert-mcp && sudo mv dcert dcert-mcp /usr/local/bin/
+          curl -fsSLO https://github.com/${REPO}/releases/download/${TAG}/dcert-x86_64-unknown-linux-gnu.tar.gz
+          # Verify the build provenance (needs the GitHub CLI)
+          gh attestation verify dcert-x86_64-unknown-linux-gnu.tar.gz --repo ${REPO}
+          tar xzf dcert-x86_64-unknown-linux-gnu.tar.gz
+          sudo install -m 0755 dcert dcert-mcp /usr/local/bin/
           \`\`\`
 
           ### Windows
@@ -1777,9 +1637,11 @@ jobs:
           Or download the prebuilt binaries (x86_64):
 
           \`\`\`powershell
-          # Extract dcert.exe and dcert-mcp.exe from the archive and add them to your PATH
-          curl -L -o dcert.zip https://github.com/${REPO}/releases/download/${TAG}/dcert-x86_64-pc-windows-msvc.zip
-          Expand-Archive dcert.zip -DestinationPath .
+          curl.exe -fsSLO https://github.com/${REPO}/releases/download/${TAG}/dcert-x86_64-pc-windows-msvc.zip
+          # Verify the build provenance (needs the GitHub CLI)
+          gh attestation verify dcert-x86_64-pc-windows-msvc.zip --repo ${REPO}
+          # Extract dcert.exe and dcert-mcp.exe, then add them to your PATH
+          Expand-Archive dcert-x86_64-pc-windows-msvc.zip -DestinationPath .
           \`\`\`
 
           ### Docker
@@ -1797,6 +1659,9 @@ jobs:
           \`\`\`bash
           sha256sum -c SHA256SUMS --ignore-missing
           gh attestation verify dcert-x86_64-unknown-linux-gnu.tar.gz --repo ${REPO}
+          cosign verify ghcr.io/${IMAGE_REPO}:${TAG#v} \\
+            --certificate-identity https://github.com/${REPO}/.github/workflows/ci.yml@refs/heads/main \\
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
           \`\`\`
 
           The container image is signed with cosign (keyless); the CycloneDX SBOMs are \`dcert-cli-sbom.cdx.json\` and \`dcert-mcp-sbom.cdx.json\`.
@@ -1837,123 +1702,6 @@ jobs:
               --latest \
               release-assets/*
           fi
-
-  # Integration test for the Chocolatey package. Packs the package against the
-  # latest published release, installs it, verifies dcert.exe / dcert-mcp.exe
-  # run from the generated PATH shims, then uninstalls and verifies cleanup.
-  # Runs on every push/PR (NOT gated on a new tag) so the install/uninstall
-  # scripts are exercised before they ship. The new version under development
-  # has no release yet, so this smoke-tests the scripts against the most recent
-  # real release — which is exactly what changes in a packaging PR.
-  test-chocolatey-package:
-    name: Test Chocolatey package (install/uninstall)
-    runs-on: windows-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      # The newest release that already carries the Windows zip. A tag alone
-      # is not enough: the release pipeline pushes the tag before it uploads
-      # the assets, and a run that starts in between would download nothing.
-      - name: Resolve latest released version
-        id: ver
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $tag = $null
-          $releases = gh release list --repo "${{ github.repository }}" --limit 10 --exclude-drafts --json tagName |
-            ConvertFrom-Json
-          foreach ($release in $releases) {
-            if ($release.tagName -notmatch '^v\d+\.\d+\.\d+$') { continue }
-            $assets = (gh release view $release.tagName --repo "${{ github.repository }}" --json assets |
-              ConvertFrom-Json).assets.name
-            if ($assets -contains 'dcert-x86_64-pc-windows-msvc.zip') { $tag = $release.tagName; break }
-          }
-          if (-not $tag) {
-            Write-Host "::notice::No release tag found — skipping Chocolatey install test."
-            "skip=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-            exit 0
-          }
-          $version = $tag.TrimStart('v')
-          Write-Host "Latest released version: $version (tag $tag)"
-          "skip=false"       | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-
-      - name: Download release zip and compute SHA256
-        if: steps.ver.outputs.skip == 'false'
-        id: sha
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $version = "${{ steps.ver.outputs.version }}"
-          $url = "https://github.com/SCGIS-Wales/dcert/releases/download/v$version/dcert-x86_64-pc-windows-msvc.zip"
-          $zip = "dcert-windows.zip"
-          Write-Host "Downloading $url"
-          Invoke-WebRequest -Uri $url -OutFile $zip
-          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          Write-Host "sha256=$hash"
-          "sha=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-
-      # Mirrors the templating in create-chocolatey-package: substitute the
-      # version + checksum placeholders into the checked-out package files.
-      - name: Template nuspec and install script
-        if: steps.ver.outputs.skip == 'false'
-        shell: pwsh
-        run: |
-          $version = "${{ steps.ver.outputs.version }}"
-          $sha = "${{ steps.sha.outputs.sha }}"
-          $files = @(
-            "packaging/chocolatey/dcert.nuspec",
-            "packaging/chocolatey/tools/chocolateyInstall.ps1"
-          )
-          foreach ($f in $files) {
-            (Get-Content $f) -replace '__VERSION__', $version -replace '__SHA256__', $sha | Set-Content $f
-          }
-
-      - name: Choco pack
-        if: steps.ver.outputs.skip == 'false'
-        shell: pwsh
-        run: choco pack packaging/chocolatey/dcert.nuspec --outputdirectory dist-choco
-
-      - name: Choco install from local source
-        if: steps.ver.outputs.skip == 'false'
-        shell: pwsh
-        run: choco install dcert --source "dist-choco" --yes --no-progress
-
-      - name: Verify installed binaries run
-        if: steps.ver.outputs.skip == 'false'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Import-Module "$env:ChocolateyInstall\helpers\chocolateyProfile.psm1"
-          refreshenv
-          foreach ($exe in @('dcert', 'dcert-mcp')) {
-            Write-Host "Checking $exe --version ..."
-            $out = & $exe --version 2>&1 | Out-String
-            Write-Host $out
-            if ($LASTEXITCODE -ne 0) { throw "$exe --version exited with code $LASTEXITCODE" }
-          }
-          Write-Host "Both binaries run from the Chocolatey shims."
-
-      - name: Choco uninstall and verify cleanup
-        if: steps.ver.outputs.skip == 'false'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          choco uninstall dcert --yes
-          if ($LASTEXITCODE -ne 0) { throw "choco uninstall exited with code $LASTEXITCODE" }
-          foreach ($exe in @('dcert.exe', 'dcert-mcp.exe')) {
-            $shim = Join-Path "$env:ChocolateyInstall\bin" $exe
-            if (Test-Path $shim) { throw "Shim still present after uninstall: $shim" }
-          }
-          Write-Host "Uninstall verified — shims removed."
 
   # Pack the Chocolatey package (unprivileged — no secret here). Always
   # produces the .nupkg artifact, even if publishing is later skipped/fails.
@@ -2027,6 +1775,7 @@ jobs:
     name: Publish to Chocolatey
     if: needs.auto-tag.outputs.created == 'true'
     needs: [ auto-tag, create-chocolatey-package ]
+    environment: release
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:

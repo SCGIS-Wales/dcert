@@ -1098,7 +1098,7 @@ fn dial(
     port: u16,
     probe: &TlsProbeOptions<'_>,
     proxy_config: Option<&ProxyConfig>,
-) -> Result<(TcpStream, DialInfo)> {
+) -> Result<(crate::deadline::DeadlineStream<TcpStream>, DialInfo)> {
     let debug = probe.debug;
     let connect_timeout = Duration::from_secs(probe.timeout_secs);
     let l4_start = std::time::Instant::now();
@@ -1150,7 +1150,7 @@ fn dial(
     debug_log!(debug, "TCP connection established ({} ms)", l4_latency);
 
     Ok((
-        stream,
+        deadline.wrap(stream),
         DialInfo {
             dns_latency,
             l4_latency,
@@ -1505,7 +1505,7 @@ pub struct StarttlsFetchOptions<'a> {
 }
 
 /// Read a line from a TCP stream (up to `\n`), with a size limit.
-fn read_line_from_stream(stream: &mut TcpStream) -> Result<String> {
+fn read_line_from_stream(stream: &mut impl Read) -> Result<String> {
     let mut buf = Vec::with_capacity(512);
     let mut byte = [0u8; 1];
     loop {
@@ -1537,7 +1537,7 @@ const MAX_RESPONSE_LINES: usize = 64;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
 /// Read a full multi-line response (for SMTP which uses continuation lines like "250-...").
-fn read_response(stream: &mut TcpStream) -> Result<String> {
+fn read_response(stream: &mut impl Read) -> Result<String> {
     let mut full_response = String::new();
     for _ in 0..MAX_RESPONSE_LINES {
         let line = read_line_from_stream(stream)?;
@@ -1564,7 +1564,7 @@ fn read_response(stream: &mut TcpStream) -> Result<String> {
 /// Read IMAP lines until the one carrying `tag` (RFC 9051 section 2.2.2):
 /// a server may send untagged `*` lines (capabilities, alerts) first. The
 /// line count is bounded like other STARTTLS replies.
-fn read_imap_tagged(stream: &mut TcpStream, tag: &str) -> Result<String> {
+fn read_imap_tagged(stream: &mut impl Read, tag: &str) -> Result<String> {
     let prefix = format!("{tag} ");
     for _ in 0..MAX_RESPONSE_LINES {
         let line = read_line_from_stream(stream)?;
@@ -1590,7 +1590,7 @@ fn imap_tagged_ok(line: &str, tag: &str) -> bool {
 }
 
 /// Perform STARTTLS negotiation on a plain TCP stream.
-fn negotiate_starttls(stream: &mut TcpStream, protocol: StarttlsProtocol, debug: bool) -> Result<()> {
+fn negotiate_starttls(stream: &mut (impl Read + Write), protocol: StarttlsProtocol, debug: bool) -> Result<()> {
     match protocol {
         StarttlsProtocol::Smtp => {
             // Read banner
@@ -1984,5 +1984,82 @@ mod tests {
             "TLS handshake failed: unable to get local issuer certificate"
         ));
         assert!(!is_client_auth_required("TCP connection refused"));
+    }
+}
+
+/// Properties of the HTTP reader for any bytes a peer may send.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod response_properties {
+    use super::{HttpResponseCapture, read_http_response_checked};
+    use proptest::prelude::*;
+
+    const HEAD_LIMIT: usize = 64 * 1024;
+    const CHUNK: usize = 4096;
+
+    /// A peer that hands out `data` at most `step` bytes at a time.
+    struct Peer {
+        data: std::io::Cursor<Vec<u8>>,
+        step: usize,
+    }
+
+    impl std::io::Read for Peer {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(self.step);
+            self.data.read(&mut buf[..n])
+        }
+    }
+
+    /// A response with a plausible head and a body whose stated length or
+    /// chunk sizes are often wrong.
+    fn response() -> impl Strategy<Value = Vec<u8>> {
+        (
+            "HTTP/1\\.[01] [0-9]{0,6}( [ -~]{0,16})?",
+            proptest::collection::vec("[A-Za-z-]{0,10}:[ -~]{0,20}", 0..6),
+            prop_oneof![
+                Just(String::new()),
+                any::<u64>().prop_map(|n| format!("Content-Length: {n}\r\n")),
+                (0usize..300).prop_map(|n| format!("content-length:{n}\r\n")),
+                Just("Transfer-Encoding: chunked\r\n".to_string()),
+            ],
+            proptest::collection::vec(
+                (any::<u32>(), proptest::collection::vec(any::<u8>(), 0..200))
+                    .prop_map(|(size, data)| [format!("{size:x}\r\n").into_bytes(), data, b"\r\n".to_vec()].concat()),
+                0..5,
+            ),
+        )
+            .prop_map(|(status, headers, length, chunks)| {
+                let headers: String = headers.iter().map(|h| format!("{h}\r\n")).collect();
+                [
+                    format!("{status}\r\n{headers}{length}\r\n").into_bytes(),
+                    chunks.concat(),
+                ]
+                .concat()
+            })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn any_response_is_read_within_its_limits(
+            data in prop_oneof![proptest::collection::vec(any::<u8>(), 0..=HEAD_LIMIT), response()],
+            step in 1usize..=CHUNK,
+            limit in 0usize..1024,
+        ) {
+            let size = data.len();
+            let peer_data = data.clone();
+            let mut peer = Peer { data: std::io::Cursor::new(data), step };
+            let (raw, error) = read_http_response_checked(&mut peer, 5, limit);
+            prop_assert!(error.is_none());
+            prop_assert!(raw.len() <= size);
+            prop_assert_eq!(&raw[..], &peer_data[..raw.len()]);
+            // Nothing is buffered past a full head, the body limit and the
+            // chunk that crossed it.
+            prop_assert!(raw.len() <= HEAD_LIMIT + limit + 2 * CHUNK);
+
+            let capture = HttpResponseCapture::parse(&raw, limit);
+            prop_assert!(capture.body.len() <= limit);
+        }
     }
 }

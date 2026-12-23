@@ -3147,6 +3147,8 @@ async fn verify_key_match_confines_the_target_and_checks_destinations() {
 const HTTP_SETTINGS_VARS: &[&str] = &[
     "DCERT_MCP_MAX_BODY_BYTES",
     "DCERT_MCP_MAX_CONCURRENT_REQUESTS",
+    "DCERT_MCP_MAX_QUEUED_REQUESTS",
+    "DCERT_MCP_MAX_CONCURRENT_PER_CLIENT",
     "DCERT_MCP_REQUEST_TIMEOUT",
     "DCERT_MCP_SESSION_TTL",
     "DCERT_MCP_JWKS_TTL",
@@ -3257,9 +3259,356 @@ fn unset_values_take_documented_defaults() {
     let settings = HttpSettings::from_env().expect("defaults");
     assert_eq!(settings.max_body_bytes, 1_048_576);
     assert_eq!(settings.max_concurrent, 64);
+    assert_eq!(settings.max_queue, 128);
+    assert_eq!(settings.per_principal_concurrent, 16);
     assert_eq!(settings.request_timeout, Duration::from_secs(120));
     assert_eq!(settings.session_ttl, Duration::from_secs(300));
     assert_eq!(settings.jwks_ttl, Duration::from_secs(3600));
     assert_eq!(settings.jwks_max_stale, Duration::from_secs(86_400));
     assert!(!settings.allow_insecure && !settings.behind_tls);
+}
+
+#[test]
+fn child_environment_rules() {
+    for name in ["VAULT_TOKEN", "VAULT_ADDR", "vault_token"] {
+        assert!(child_env_denied(name, "check"), "{name}");
+        assert!(!child_env_denied(name, "vault"), "{name}");
+    }
+    for subcommand in ["check", "vault"] {
+        assert!(child_env_denied("DCERT_MCP_AUTH_TOKEN", subcommand));
+        assert!(!child_env_denied("HTTPS_PROXY", subcommand));
+        assert!(!child_env_denied("SSL_CERT_FILE", subcommand));
+    }
+}
+
+/// What a child running `subcommand` sees when the server holds Vault settings.
+#[cfg(unix)]
+async fn child_environment(subcommand: &str, env_vars: &[(&str, &str)]) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("fake-dcert");
+    std::fs::write(&script, "#!/bin/sh\nenv\n").expect("write script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let mut config = test_config(script);
+    config.subprocess_timeout = Duration::from_secs(5);
+    let mut env = EnvGuard::unset_all(&["DCERT_MCP_FILE_ROOT"]);
+    env.set("VAULT_TOKEN", "server-vault-token");
+    env.set("VAULT_ADDR", "https://vault.example.com");
+    let mut child = spawn_dcert(&config, &[subcommand], env_vars).expect("spawn the stub");
+    let (stdout, _stderr, code) = run_child_with_timeout(&mut child, &config).await.expect("run");
+    assert_eq!(code, 0);
+    stdout
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn check_child_does_not_inherit_vault_token() {
+    for subcommand in ["check", "tls-scan"] {
+        let env = child_environment(subcommand, &[]).await;
+        // The message does not echo the environment, which holds secrets.
+        assert!(
+            !env.contains("VAULT_"),
+            "a Vault variable reached the {subcommand} child"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn vault_child_still_inherits_vault_addr() {
+    let env = child_environment("vault", &[]).await;
+    assert!(env.contains("VAULT_ADDR=https://vault.example.com\n"));
+    assert!(env.contains("VAULT_TOKEN=server-vault-token\n"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_per_call_vault_token_replaces_the_inherited_one() {
+    let env = child_environment("vault", &[("VAULT_TOKEN", "caller-token")]).await;
+    assert!(env.contains("VAULT_TOKEN=caller-token\n") && !env.contains("server-vault-token"));
+}
+
+// ---------------------------------------------------------------
+// Load limits of the HTTP transport
+// ---------------------------------------------------------------
+
+/// The application with the real layer order around a tool API that holds
+/// every request until `release` has a permit for it. A `GET /mcp/stream`
+/// and a `POST /mcp/stream` answer at once with a body that never ends.
+struct LoadedApp {
+    app: axum::Router,
+    release: Arc<tokio::sync::Semaphore>,
+    entered: Arc<tokio::sync::Semaphore>,
+}
+
+impl LoadedApp {
+    fn new(max_concurrent: usize, max_queue: usize, per_client: usize) -> Self {
+        Self::with_auth(max_concurrent, max_queue, per_client, open_auth_state())
+    }
+
+    fn with_auth(
+        max_concurrent: usize,
+        max_queue: usize,
+        per_client: usize,
+        auth: security::middleware::AuthState,
+    ) -> Self {
+        use axum::routing::{any, get};
+        let mut settings = {
+            let _env = EnvGuard::unset_all(HTTP_SETTINGS_VARS);
+            HttpSettings::from_env().expect("defaults")
+        };
+        settings.max_concurrent = max_concurrent;
+        settings.max_queue = max_queue;
+        settings.per_principal_concurrent = per_client;
+
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let entered = Arc::new(tokio::sync::Semaphore::new(0));
+        let (gate, seen) = (release.clone(), entered.clone());
+        let routes = axum::Router::new()
+            .route(
+                "/mcp",
+                any(move || {
+                    let (gate, seen) = (gate.clone(), seen.clone());
+                    async move {
+                        seen.add_permits(1);
+                        gate.acquire().await.expect("gate").forget();
+                        "done"
+                    }
+                }),
+            )
+            .route("/mcp/stream", any(|| async { axum::body::Body::new(EndlessBody) }));
+        let failure_limit = Arc::new(security::middleware::AuthFailureLimitState {
+            limiter: security::middleware::AuthFailureLimiter::new(0, Duration::from_secs(60)),
+            audit_logger: None,
+        });
+        let app = axum::Router::new()
+            .route("/health", get(health_handler))
+            .merge(protect_mcp(routes, failure_limit, Arc::new(auth), &settings));
+        Self { app, release, entered }
+    }
+
+    /// Send a request from the client `10.0.0.<client>`.
+    async fn send(&self, method: &str, path: &str, client: u8) -> axum::response::Response {
+        use tower::ServiceExt;
+        let mut request = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let peer = std::net::SocketAddr::from(([10, 0, 0, client], 40_000));
+        request.extensions_mut().insert(axum::extract::ConnectInfo(peer));
+        tokio::time::timeout(Duration::from_secs(10), self.app.clone().oneshot(request))
+            .await
+            .expect("no request may hang")
+            .expect("response")
+    }
+
+    /// Start a tool call in the background.
+    fn start_call(self: &Arc<Self>, client: u8) -> tokio::task::JoinHandle<axum::http::StatusCode> {
+        let this = self.clone();
+        tokio::spawn(async move { this.send("POST", "/mcp", client).await.status() })
+    }
+
+    /// Wait until `count` calls run in the tool API.
+    async fn wait_until_running(&self, count: u32) {
+        tokio::time::timeout(Duration::from_secs(5), self.entered.acquire_many(count))
+            .await
+            .expect("the calls must start")
+            .expect("semaphore")
+            .forget();
+    }
+}
+
+struct EndlessBody;
+
+impl axum::body::HttpBody for EndlessBody {
+    type Data = axum::body::Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        std::task::Poll::Pending
+    }
+}
+
+fn retry_after(response: &axum::response::Response) -> Option<&str> {
+    response.headers().get("retry-after").and_then(|v| v.to_str().ok())
+}
+
+#[tokio::test]
+async fn queue_overflow_answers_503_with_retry_after() {
+    let app = Arc::new(LoadedApp::new(1, 1, 0));
+    let running = app.start_call(1);
+    app.wait_until_running(1).await;
+    let waiting = app.start_call(2);
+    // The waiting call never reaches the tool API, so poll for the overflow.
+    // A probe that is let in would hang, hence the short timeout.
+    let mut refused = None;
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+        if let Ok(response) = tokio::time::timeout(Duration::from_millis(50), app.send("POST", "/mcp", 3)).await {
+            refused = Some(response);
+            break;
+        }
+    }
+    let refused = refused.expect("a third call must be refused");
+    assert_eq!(refused.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(retry_after(&refused), Some("1"));
+
+    app.release.add_permits(10);
+    assert_eq!(running.await.expect("running"), axum::http::StatusCode::OK);
+    assert_eq!(waiting.await.expect("waiting"), axum::http::StatusCode::OK);
+    assert_eq!(app.send("POST", "/mcp", 3).await.status(), axum::http::StatusCode::OK);
+}
+
+#[tokio::test]
+async fn one_principal_cannot_exceed_its_share() {
+    let app = Arc::new(LoadedApp::new(64, 128, 16));
+    let calls: Vec<_> = (0..16).map(|_| app.start_call(1)).collect();
+    app.wait_until_running(16).await;
+
+    let refused = app.send("POST", "/mcp", 1).await;
+    assert_eq!(refused.status(), axum::http::StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(retry_after(&refused), Some("1"));
+
+    let other = app.start_call(2);
+    app.wait_until_running(1).await;
+    app.release.add_permits(17);
+    assert_eq!(other.await.expect("other"), axum::http::StatusCode::OK);
+    for call in calls {
+        assert_eq!(call.await.expect("call"), axum::http::StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn health_answers_while_mcp_is_saturated() {
+    let app = Arc::new(LoadedApp::new(1, 0, 0));
+    let running = app.start_call(1);
+    app.wait_until_running(1).await;
+    let refused = app.send("POST", "/mcp", 2).await;
+    assert_eq!(refused.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(app.send("GET", "/health", 2).await.status(), axum::http::StatusCode::OK);
+    running.abort();
+}
+
+/// A request without a valid token is refused at once, also when every slot
+/// is taken: it must not wait for one, nor take one.
+#[tokio::test]
+async fn a_bad_token_is_refused_while_every_slot_is_taken() {
+    let auth = security::middleware::AuthState {
+        static_token: Some("t".repeat(32)),
+        ..open_auth_state()
+    };
+    // No request can ever get a slot.
+    let app = LoadedApp::with_auth(0, 1, 0, auth);
+    let response = app.send("POST", "/mcp", 1).await;
+    assert_eq!(response.status(), axum::http::StatusCode::UNAUTHORIZED);
+}
+
+/// The head of an event stream is sent before the tool has run, so the call
+/// must count until its body ends. A session's `GET` stream must not count.
+#[tokio::test]
+async fn a_streamed_call_counts_until_its_body_ends() {
+    let app = LoadedApp::new(64, 128, 1);
+    let _session = app.send("GET", "/mcp/stream", 1).await;
+    let call = app.send("POST", "/mcp/stream", 1).await;
+    assert_eq!(call.status(), axum::http::StatusCode::OK);
+    assert_eq!(
+        app.send("POST", "/mcp/stream", 1).await.status(),
+        axum::http::StatusCode::TOO_MANY_REQUESTS
+    );
+    drop(call);
+    assert_eq!(
+        app.send("POST", "/mcp/stream", 1).await.status(),
+        axum::http::StatusCode::OK
+    );
+}
+
+#[test]
+fn startup_warns_when_request_timeout_is_below_subprocess_budget() {
+    let _env = EnvGuard::unset_all(HTTP_SETTINGS_VARS);
+    let settings = HttpSettings::from_env().expect("defaults");
+    assert_eq!(
+        settings.timeout_warning(Duration::from_secs(60)),
+        None,
+        "the defaults fit"
+    );
+    let warning = settings
+        .timeout_warning(Duration::from_secs(61))
+        .expect("120 is below twice 61");
+    assert!(
+        warning.contains("DCERT_MCP_REQUEST_TIMEOUT")
+            && warning.contains("DCERT_MCP_TIMEOUT")
+            && warning.contains("122"),
+        "{warning}"
+    );
+}
+
+mod argument_properties {
+    use super::inject_flags;
+    use proptest::prelude::*;
+
+    fn argument() -> impl Strategy<Value = String> {
+        prop_oneof![
+            any::<String>(),
+            prop::sample::select(vec![
+                "--",
+                "--debug",
+                "--timeout",
+                "--timeout=3",
+                "--read-timeout",
+                "https://x",
+                "-",
+            ])
+            .prop_map(ToString::to_string),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// What follows the first `--` is a target and must stay one: kept in
+        /// order, at the end, with nothing added behind it.
+        #[test]
+        fn targets_stay_behind_the_separator(
+            subcommand in prop::sample::select(vec!["check", "vault", "kb", "verify-key", "policy", ""]),
+            rest in proptest::collection::vec(argument(), 0..8),
+            debug in any::<bool>(),
+        ) {
+            let args: Vec<String> = std::iter::once(subcommand.to_string()).chain(rest).collect();
+            let full = inject_flags(&args, debug, "10", "5");
+            let split = args.iter().position(|a| a == "--").unwrap_or(args.len());
+            prop_assert!(full.ends_with(&args[split..]));
+            prop_assert!(full.starts_with(&args[..split]));
+            let added = &full[split..full.len() - (args.len() - split)];
+            prop_assert!(added.iter().all(|a| a != "--"));
+        }
+    }
+}
+
+#[test]
+fn stderr_is_marked_as_untrusted_only_on_request() {
+    let out = |untrusted| format_tool_output("{}".into(), "Server: x", 1, "stderr", &[0], untrusted);
+    assert_eq!(out(false), "{}\n--- stderr ---\nServer: x\n--- exit code: 1 ---");
+    let marked = out(true);
+    assert!(
+        marked.starts_with("{}\n--- stderr ---\n[untrusted content: "),
+        "{marked}"
+    );
+    assert!(marked.ends_with("]\nServer: x\n--- exit code: 1 ---"), "{marked}");
+    let quiet = format_tool_output("{}".into(), "", 0, "stderr", &[0], true);
+    assert_eq!(quiet, "{}", "nothing to mark without stderr");
+}
+
+#[test]
+fn mark_untrusted_is_off_by_default_and_checked_at_startup() {
+    let mut env = EnvGuard::unset_all(&["DCERT_MCP_MARK_UNTRUSTED"]);
+    assert!(!mark_untrusted());
+    env.set("DCERT_MCP_MARK_UNTRUSTED", "1");
+    assert!(mark_untrusted());
+    env.set("DCERT_MCP_MARK_UNTRUSTED", "maybe");
+    let err = check_tool_flags().expect_err("an invalid value stops the server");
+    assert!(err.contains("DCERT_MCP_MARK_UNTRUSTED"), "{err}");
 }

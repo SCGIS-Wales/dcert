@@ -56,7 +56,12 @@ pub fn spawn_on(listener: TcpListener, shape: SimShape) -> SocketAddr {
 
 fn handle(shape: SimShape, mut conn: TcpStream) {
     if shape == SimShape::CloseOnAccept {
-        let _ = conn.shutdown(Shutdown::Both);
+        // Only the sending side is closed. A ClientHello that reaches a fully
+        // closed socket is answered with a reset, and which of the two the
+        // client sees first then depends on the platform.
+        let _ = conn.shutdown(Shutdown::Write);
+        let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = std::io::copy(&mut conn, &mut std::io::sink());
         return;
     }
     let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));

@@ -3,8 +3,8 @@
 mod support;
 
 use support::{
-    ClientAuthMode, HTTP_200, TlsServer, dcert_bin, json_output, openssl_number, run_with_stdin, spawn_fake_proxy,
-    test_data,
+    ClientAuthMode, HTTP_200, TlsServer, dcert_bin, fixture_pair, json_output, openssl_number, run_with_stdin,
+    spawn_fake_proxy, test_data, verify_key_dir,
 };
 use tempfile::tempdir;
 
@@ -788,8 +788,9 @@ fn test_debug_does_not_contaminate_yaml() {
 
 #[test]
 fn test_verify_key_explicit_pair_matches() {
-    let cert_path = test_data("verify-key-discovery/server.crt");
-    let key_path = test_data("verify-key-discovery/server.key");
+    let fixtures = verify_key_dir();
+    let cert_path = fixtures.path().join("server.crt");
+    let key_path = fixtures.path().join("server.key");
     let output = dcert_bin()
         .args([
             "verify-key",
@@ -809,9 +810,10 @@ fn test_verify_key_explicit_pair_matches() {
 
 #[test]
 fn test_verify_key_explicit_pair_mismatch() {
+    let fixtures = verify_key_dir();
     // Use server.crt with app.key (different key pair)
-    let cert_path = test_data("verify-key-discovery/server.crt");
-    let key_path = test_data("verify-key-discovery/app.key");
+    let cert_path = fixtures.path().join("server.crt");
+    let key_path = fixtures.path().join("app.key");
     let output = dcert_bin()
         .args([
             "verify-key",
@@ -828,8 +830,9 @@ fn test_verify_key_explicit_pair_mismatch() {
 
 #[test]
 fn test_verify_key_explicit_pair_json() {
-    let cert_path = test_data("verify-key-discovery/server.crt");
-    let key_path = test_data("verify-key-discovery/server.key");
+    let fixtures = verify_key_dir();
+    let cert_path = fixtures.path().join("server.crt");
+    let key_path = fixtures.path().join("server.key");
     let output = dcert_bin()
         .args([
             "verify-key",
@@ -854,7 +857,8 @@ fn test_verify_key_explicit_pair_json() {
 
 #[test]
 fn test_verify_key_auto_discovery_pretty() {
-    let dir_path = test_data("verify-key-discovery");
+    let fixtures = verify_key_dir();
+    let dir_path = fixtures.path();
     let output = dcert_bin()
         .args(["verify-key", "--dir", dir_path.to_str().unwrap()])
         .output()
@@ -878,7 +882,8 @@ fn test_verify_key_auto_discovery_pretty() {
 
 #[test]
 fn test_verify_key_auto_discovery_json() {
-    let dir_path = test_data("verify-key-discovery");
+    let fixtures = verify_key_dir();
+    let dir_path = fixtures.path();
     let output = dcert_bin()
         .args(["verify-key", "--dir", dir_path.to_str().unwrap(), "--format", "json"])
         .output()
@@ -917,8 +922,9 @@ fn test_verify_key_auto_discovery_empty_dir() {
 
 #[test]
 fn test_verify_key_requires_both_or_neither() {
+    let fixtures = verify_key_dir();
     // Provide target but not --key
-    let cert_path = test_data("verify-key-discovery/server.crt");
+    let cert_path = fixtures.path().join("server.crt");
     let output = dcert_bin()
         .args(["verify-key", cert_path.to_str().unwrap()])
         .output()
@@ -2216,10 +2222,7 @@ fn test_help_lists_diagnose_and_kb() {
 /// fails the handshake without a certificate (TLS 1.2 aborts it, TLS 1.3
 /// sends certificate_required after the client's Finished).
 fn spawn_loopback_mtls_server(mode: ClientAuthMode, version: openssl::ssl::SslVersion) -> u16 {
-    let ca = openssl::x509::X509::from_pem(
-        &std::fs::read(test_data("verify-key-discovery/server.crt")).expect("read fixture cert"),
-    )
-    .expect("parse fixture cert");
+    let ca = &fixture_pair().cert;
     TlsServer::builder()
         .versions(Some(version), Some(version))
         .client_auth(mode)

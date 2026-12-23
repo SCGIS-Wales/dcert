@@ -5,7 +5,10 @@
 mod support;
 
 use openssl::ssl::SslVersion;
-use support::{ClientAuthMode, Identity, TEST_SERVER_CN, TlsServer, dcert_bin, json_output, test_data};
+use support::{
+    ClientAuthMode, HOSTILE_CN, HOSTILE_CN_ESCAPED, Identity, TEST_SERVER_CN, TlsServer, csr_pem, dcert_bin,
+    json_output, self_signed, spawn_fake_proxy, test_data, verify_key_dir,
+};
 
 #[test]
 fn starttls_with_a_bare_host_dials_the_host_not_a_url() {
@@ -27,6 +30,7 @@ fn starttls_with_a_bare_host_dials_the_host_not_a_url() {
 
 #[test]
 fn starttls_presents_the_configured_client_certificate() {
+    let fixtures = verify_key_dir();
     let server = TlsServer::builder()
         .starttls_smtp()
         .versions(Some(SslVersion::TLS1_2), Some(SslVersion::TLS1_2))
@@ -39,9 +43,9 @@ fn starttls_presents_the_configured_client_certificate() {
             "smtp",
             "--no-verify",
             "--client-cert",
-            test_data("verify-key-discovery/server.crt").to_str().unwrap(),
+            fixtures.path().join("server.crt").to_str().unwrap(),
             "--client-key",
-            test_data("verify-key-discovery/server.key").to_str().unwrap(),
+            fixtures.path().join("server.key").to_str().unwrap(),
             "--format",
             "json",
         ])
@@ -477,4 +481,95 @@ fn devices_and_fifos_are_refused_as_input_files() {
     assert_refused_at_once(&["verify-key", fifo, "--key", fifo]);
     assert_refused_at_once(&["check", "https://127.0.0.1:1", "--data-file", fifo]);
     assert_refused_at_once(&["check", "https://127.0.0.1:1", "--headers-file", "/dev/zero"]);
+}
+
+/// Run dcert on files in `dir` and check that stdout shows the hostile name
+/// escaped and holds no raw escape sequence.
+fn assert_hostile_name_is_escaped(dir: &std::path::Path, args: &[&str]) {
+    let output = dcert_bin()
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .expect("failed to run dcert");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stdout.contains(HOSTILE_CN_ESCAPED),
+        "stdout: {stdout:?}; stderr: {stderr:?}"
+    );
+    assert!(!stdout.contains("\x1b]"), "raw escape in stdout: {stdout:?}");
+    assert!(!stderr.contains("\x1b]"), "raw escape in stderr: {stderr:?}");
+}
+
+#[test]
+fn hostile_subject_is_escaped_by_verify_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let pair = self_signed(HOSTILE_CN);
+    std::fs::write(dir.path().join("a.pem"), pair.cert.to_pem().unwrap()).unwrap();
+    std::fs::write(dir.path().join("a.key"), pair.key.private_key_to_pem_pkcs8().unwrap()).unwrap();
+    assert_hostile_name_is_escaped(dir.path(), &["verify-key", "a.pem", "--key", "a.key"]);
+}
+
+#[test]
+fn hostile_subject_is_escaped_by_csr_validate() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.csr"), csr_pem(HOSTILE_CN)).unwrap();
+    assert_hostile_name_is_escaped(dir.path(), &["csr", "validate", "a.csr"]);
+}
+
+#[test]
+fn hostile_subject_is_escaped_by_chain_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = self_signed(HOSTILE_CN).cert.to_pem().unwrap();
+    let mut two = self_signed(TEST_SERVER_CN).cert.to_pem().unwrap();
+    // The changed first certificate and the extra second one print on
+    // different paths; both carry the hostile name.
+    two.extend_from_slice(&one);
+    std::fs::write(dir.path().join("a.pem"), &one).unwrap();
+    std::fs::write(dir.path().join("b.pem"), &two).unwrap();
+    assert_hostile_name_is_escaped(dir.path(), &["a.pem", "b.pem", "--diff"]);
+    assert_hostile_name_is_escaped(dir.path(), &["b.pem", "a.pem", "--diff"]);
+}
+
+/// The private key read from Vault is compared in memory. The temporary
+/// directory does not exist, so any attempt to write a file there fails.
+#[test]
+fn validate_from_kv_creates_no_temp_files() {
+    let pair = self_signed(TEST_SERVER_CN);
+    let secret = serde_json::json!({ "data": { "data": {
+        "cert": String::from_utf8(pair.cert.to_pem().unwrap()).unwrap(),
+        "key": String::from_utf8(pair.key.private_key_to_pem_pkcs8().unwrap()).unwrap(),
+    }}})
+    .to_string();
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{secret}",
+        secret.len()
+    );
+    let port = spawn_fake_proxy(Box::leak(reply.into_bytes().into_boxed_slice()));
+
+    let dir = tempfile::tempdir().unwrap();
+    let output = dcert_bin()
+        .args([
+            "vault",
+            "validate",
+            "secret/certs/app",
+            "--cert-key",
+            "cert",
+            "--key-key",
+            "key",
+        ])
+        .args(["--kv-version", "2"])
+        .env("VAULT_ADDR", format!("http://127.0.0.1:{port}"))
+        .env("VAULT_TOKEN", "test-token")
+        .env("TMPDIR", dir.path().join("absent"))
+        .env("NO_PROXY", "127.0.0.1")
+        .output()
+        .expect("failed to run dcert");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stdout: {stdout}; stderr: {stderr}");
+    assert!(
+        stdout.contains("Private key matches certificate"),
+        "stdout: {stdout}; stderr: {stderr}"
+    );
 }

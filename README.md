@@ -168,9 +168,14 @@ Without `--with-executables-from dcert` (uv) or `--include-deps` (pipx), only `d
 Download from the [Releases](https://github.com/SCGIS-Wales/dcert/releases) page. Each release includes `dcert` (CLI) and `dcert-mcp` (MCP server). Prebuilt Linux binaries need glibc 2.34 or later and OpenSSL 3 (RHEL 9, Ubuntu 22.04, Debian 12).
 
 ```bash
-curl -L https://github.com/SCGIS-Wales/dcert/releases/latest/download/dcert-x86_64-unknown-linux-gnu.tar.gz | tar xz
-chmod +x dcert dcert-mcp
-sudo mv dcert dcert-mcp /usr/local/bin/
+# Download the archive for your platform
+curl -fsSLO https://github.com/SCGIS-Wales/dcert/releases/latest/download/dcert-x86_64-unknown-linux-gnu.tar.gz
+# Verify that this repository's release workflow built it (needs the GitHub CLI)
+gh attestation verify dcert-x86_64-unknown-linux-gnu.tar.gz --repo SCGIS-Wales/dcert
+# Extract the two binaries
+tar xzf dcert-x86_64-unknown-linux-gnu.tar.gz
+# Install them, then run dcert --version
+sudo install -m 0755 dcert dcert-mcp /usr/local/bin/
 ```
 
 ### Windows
@@ -198,6 +203,14 @@ docker run --rm -v "$PWD:/data" --entrypoint dcert ghcr.io/scgis-wales/dcert:mai
 
 # MCP server over stdio
 docker run --rm -i ghcr.io/scgis-wales/dcert:main
+```
+
+The image is signed. To verify it with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
+
+```bash
+cosign verify ghcr.io/scgis-wales/dcert:main \
+  --certificate-identity https://github.com/SCGIS-Wales/dcert/.github/workflows/ci.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 ### Build from source
@@ -757,6 +770,8 @@ Extract certificate, key, and CA chain from a PKCS12/PFX file into separate PEM 
 dcert convert pfx-to-pem server.pfx --password secret --output-dir ./certs
 # Produces: ./certs/cert.pem, ./certs/key.pem, ./certs/ca.pem (if CA certs present)
 ```
+
+In every `convert` command `-o` is short for `--output`, or for `--output-dir` in `pfx-to-pem`.
 
 #### pem-to-pfx
 
@@ -1779,6 +1794,8 @@ OIDC tokens are validated against JWKS (JSON Web Key Sets) with automatic key ro
 | `DCERT_MCP_ALLOW_NO_VERIFY` | Set to `1` to let `diagnose_endpoint` disable certificate verification (refused by default) |
 | `DCERT_MCP_BEHIND_TLS` | Set to `1` to confirm TLS terminates in front of a non loopback bind (silences the plaintext bearer warning) |
 | `DCERT_MCP_MAX_CONCURRENT_REQUESTS` | Concurrent in-flight HTTP requests (default: 64, range: 1 to 1024) |
+| `DCERT_MCP_MAX_QUEUED_REQUESTS` | Requests that may wait for a slot before a 503 is answered (default: 128, range: 0 to 4096) |
+| `DCERT_MCP_MAX_CONCURRENT_PER_CLIENT` | Requests one client may have in progress before a 429 is answered (default: 16, range: 0 to 1024; `0` disables). A client is the token subject with OIDC, else the client address (IPv6: per /64). Clients behind one reverse proxy share an address, so raise it there |
 | `DCERT_MCP_REQUEST_TIMEOUT` | Per-request timeout in seconds (default: 120, range: 1 to 3600) |
 | `DCERT_MCP_MAX_BODY_BYTES` | Maximum request body size (default: 1048576, range: 1024 to 16777216) |
 | `DCERT_MCP_AUTH_FAILURE_LIMIT` | Failed authentications per client address (IPv6: per /64) before a 429 is answered (default: 10; `0` disables) |
@@ -1788,6 +1805,7 @@ OIDC tokens are validated against JWKS (JSON Web Key Sets) with automatic key ro
 | `DCERT_MCP_DENY_PRIVATE_TARGETS` | `1` refuses loopback, RFC 1918, link local (`169.254.0.0/16`, `fe80::/10`), `fc00::/7`, the documentation, Teredo and other special purpose ranges, and the metadata addresses `169.254.169.254` and `fd00:ec2::254` (default: `1` in HTTP mode, `0` in stdio mode) |
 | `DCERT_MCP_VAULT_ADDR_ALLOWLIST` | Comma separated Vault addresses a tool call may target. The server's own `VAULT_TOKEN` or `~/.vault-token` is used only for these addresses or the server's `VAULT_ADDR`; any other address needs an explicit `vault_token` |
 | `DCERT_MCP_VAULT_ALLOW_SKIP_VERIFY` | Set to `1` to let a tool call disable Vault TLS verification (refused by default) |
+| `DCERT_MCP_MARK_UNTRUSTED` | `1` puts a note at the top of the stderr section of a tool result, which says that the text can come from the probed endpoint and is data, not instructions (default: off) |
 
 An on/off variable accepts `1`, `true`, `yes` or `on`, and `0`, `false`, `no` or `off`, in any case. A value that is not one of these, or a number outside its range, stops the server with a message that names the variable. `DCERT_MCP_DEBUG` is the exception: an invalid value logs a warning and leaves debugging off.
 

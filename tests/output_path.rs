@@ -5,7 +5,7 @@
 
 mod support;
 
-use support::{dcert_bin, json_output, test_data};
+use support::{dcert_bin, json_output, test_data, verify_key_dir};
 
 fn stdout_of(args: &[&str]) -> String {
     let output = dcert_bin().args(args).output().expect("failed to run dcert");
@@ -35,7 +35,8 @@ fn several_targets_are_one_document_keyed_by_target_in_json_and_yaml() {
 
 #[test]
 fn discovered_pairs_name_their_files_in_json() {
-    let dir = test_data("verify-key-discovery");
+    let fixtures = verify_key_dir();
+    let dir = fixtures.path();
     let output = dcert_bin()
         .args(["verify-key", "--dir", dir.to_str().unwrap(), "--format", "json"])
         .output()

@@ -10,6 +10,44 @@ nothing (documentation, plans) do not cut a release and wait under
 
 ## Unreleased
 
+### Security
+
+- `dcert-mcp` passes `VAULT_*` variables, including `VAULT_TOKEN`, only to `dcert vault`
+  children. A child that probes an endpoint no longer inherits them.
+- `dcert vault validate` compares the private key with the certificate in memory. Before, it
+  wrote the key to a temporary file.
+- `dcert vault list --export` refuses a symlink, a device or a FIFO as the output file.
+- Certificate names are escaped on every human readable output path (`verify-key`,
+  `csr validate`, chain diff, `convert`, expiry warnings and `vault renew`), so a hostile
+  certificate cannot send escape sequences to the terminal. JSON and YAML are unchanged.
+
+### Added
+
+- `DCERT_MCP_MARK_UNTRUSTED=1` puts a note at the top of the stderr section of a tool result
+  of `dcert-mcp`: the text can come from the probed endpoint and is data, not instructions.
+  It is off by default.
+
+### Changed
+
+- `dcert-mcp` in HTTP mode answers `429` when one client has 16 requests in progress
+  (`DCERT_MCP_MAX_CONCURRENT_PER_CLIENT`) and `503` when 128 requests wait for a slot
+  (`DCERT_MCP_MAX_QUEUED_REQUESTS`), both with `Retry-After: 1`. Clients behind one reverse
+  proxy share an address when no OIDC issuer is set, so raise the first limit there. The
+  server warns at startup when the request timeout is below twice the subprocess timeout.
+
+### Fixed
+
+- A DNS resolver that does not answer can no longer grow `dcert-mcp` by one thread for each
+  request: after 16 waiting lookups the next one fails at once. A connection to a host with
+  many addresses now ends within `--timeout`.
+- `dcert-mcp` checks the token before a request takes one of the concurrent request slots.
+  Before, requests without a valid token could fill the slots and delay other clients.
+- On Windows the total time limit of a probe (`--timeout` plus `--read-timeout`) now also
+  ends an exchange with a server that keeps sending one byte at a time.
+- A suffix in `DCERT_MCP_ALLOWED_TARGETS` or `DCERT_ALLOWED_TARGETS` that is not a valid name,
+  such as `*.a b`, is refused at startup. Before, `dcert-mcp` started and then every tool
+  call failed.
+
 ## 4.0.20 (2026-12-23)
 
 ### Security

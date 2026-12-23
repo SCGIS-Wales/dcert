@@ -72,6 +72,7 @@ reqwest = { version = "0.13", features = [
     "rustls",
 ], default-features = false, optional = true }
 axum = { version = "0.8", optional = true }
+http-body = { version = "1", optional = true }
 tower-http = { version = "0.7", features = ["cors", "limit", "timeout", "trace"], optional = true }
 tracing = { version = "0.1", optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"], optional = true }
@@ -84,7 +85,7 @@ rust_xlsxwriter = { version = "0.103", optional = true }
 zeroize = { version = "1.9", features = ["derive"] }
 webpki-root-certs = "1"
 rpassword = "7.5"
-tower = { version = "0.5.3", features = ["limit", "timeout", "util"], optional = true }
+tower = { version = "0.5.3", features = ["util"], optional = true }
 tokio-util = { version = "0.7.20", optional = true }
 
 # Windows has no system OpenSSL. The release build links a static OpenSSL 3.5
@@ -103,6 +104,7 @@ mcp = [
     "dep:tokio",
     "dep:jsonwebtoken",
     "dep:axum",
+    "dep:http-body",
     "dep:tower-http",
     "dep:tower",
     "dep:tracing",
@@ -130,6 +132,8 @@ wiremock = "0.6"
 # --resolve / --connect-to overrides are exercised end to end rather than only
 # at the argument-parsing layer.
 openssl = "0.10"
+# Property tests of the parsers that read hostile input.
+proptest = { version = "1", default-features = false, features = ["std"] }
 # SO_LINGER for the handshake failure simulator (tests/support/handshake_sim.rs):
 # a reset needs a zero linger, which std only offers on nightly. Already in
 # Cargo.lock through the MCP server's dependencies.

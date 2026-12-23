@@ -262,7 +262,7 @@ HTTP status line (not the full response body)."
         if let Some(ref aia) = info.authority_info_access {
             println!("  Auth Info    :");
             for entry in aia {
-                println!("    - {entry}");
+                println!("    - {}", display_safe(entry));
             }
         }
 
@@ -308,7 +308,7 @@ pub fn print_root_trust_pretty(trust: &RootTrustInfo) {
         } else {
             " (resolved from trust store)"
         };
-        println!("  Trust anchor   : {}{}", subject, in_chain.dimmed());
+        println!("  Trust anchor   : {}{}", display_safe(subject), in_chain.dimmed());
     }
     if let Some(ref fp) = trust.trust_anchor_sha256 {
         println!("  Anchor SHA-256 : {fp}");
@@ -742,7 +742,7 @@ pub fn check_expiry_warnings(infos: &[CertInfo], warn_days: u64) -> i32 {
                     "{} Certificate {} ({}) is EXPIRED (expired {})",
                     "WARNING:".yellow().bold(),
                     info.index,
-                    info.common_name.as_deref().unwrap_or(&info.subject),
+                    display_safe(info.common_name.as_deref().unwrap_or(&info.subject)),
                     info.not_after,
                 );
                 has_warning = true;
@@ -752,7 +752,7 @@ pub fn check_expiry_warnings(infos: &[CertInfo], warn_days: u64) -> i32 {
                     "{} Certificate {} ({}) expires in {} days ({})",
                     "WARNING:".yellow().bold(),
                     info.index,
-                    info.common_name.as_deref().unwrap_or(&info.subject),
+                    display_safe(info.common_name.as_deref().unwrap_or(&info.subject)),
                     days_left,
                     info.not_after,
                 );
@@ -799,10 +799,20 @@ pub fn print_diff(target_a: &str, infos_a: &[CertInfo], target_b: &str, infos_b:
                 println!();
             }
             (Some(ca), None) => {
-                println!("{} Only in A: index={} subject={}", "-".red(), ca.index, ca.subject);
+                println!(
+                    "{} Only in A: index={} subject={}",
+                    "-".red(),
+                    ca.index,
+                    display_safe(&ca.subject)
+                );
             }
             (None, Some(cb)) => {
-                println!("{} Only in B: index={} subject={}", "+".green(), cb.index, cb.subject);
+                println!(
+                    "{} Only in B: index={} subject={}",
+                    "+".green(),
+                    cb.index,
+                    display_safe(&cb.subject)
+                );
             }
             (None, None) => {}
         }
@@ -810,6 +820,7 @@ pub fn print_diff(target_a: &str, infos_a: &[CertInfo], target_b: &str, infos_b:
 }
 
 pub fn diff_field(name: &str, a: &str, b: &str) {
+    let (a, b) = (display_safe(a), display_safe(b));
     if a == b {
         println!("  {name:<14}: {a}");
     } else {
@@ -880,7 +891,11 @@ pub fn print_findings(findings: &[compliance::Finding], indent: &str) {
             Severity::Warning => "WARN ".yellow(),
             Severity::Info => "INFO ".cyan(),
         };
-        println!("{indent}{badge} [{}] {}", finding.category, finding.message);
+        println!(
+            "{indent}{badge} [{}] {}",
+            finding.category,
+            display_safe(&finding.message)
+        );
     }
 }
 
@@ -1106,7 +1121,13 @@ fn print_convert_result_pretty(result: &ConvertResult) {
             } else {
                 &s.fingerprint_sha256
             };
-            println!("  {:<14} {:<46} {:<22} fp:{}..", label, s.subject, expiry, fp_short);
+            println!(
+                "  {:<14} {:<46} {:<22} fp:{}..",
+                label,
+                display_safe(&s.subject),
+                expiry,
+                fp_short
+            );
         }
     }
 
@@ -1120,7 +1141,7 @@ fn print_convert_result_pretty(result: &ConvertResult) {
 
     if let Some(ref subj) = result.cert_subject {
         println!();
-        println!("Identity subject : {subj}");
+        println!("Identity subject : {}", display_safe(subj));
     }
     if let Some(ref kt) = result.key_type {
         println!("Key type         : {kt}");

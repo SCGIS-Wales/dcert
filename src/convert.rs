@@ -587,7 +587,7 @@ fn warn_unrestricted(path: &str, detail: &str) {
 /// the new file is created with mode 0600 on Unix; on Windows the ACL is
 /// restricted immediately after the write.
 pub fn write_private_file(path: &str, contents: &[u8]) -> Result<()> {
-    write_replacing_links(path, contents, Some(0o600))?;
+    write_replacing_links(Path::new(path), contents, Some(0o600))?;
     #[cfg(not(unix))]
     restrict_file_permissions(path);
     Ok(())
@@ -603,13 +603,15 @@ pub fn write_private_file(path: &str, contents: &[u8]) -> Result<()> {
 /// caller never named. Creating the file rather than truncating it is also what
 /// lets the mode apply from the first byte, so key material is never world
 /// readable even for an instant.
-fn write_replacing_links(path: &str, contents: &[u8], mode: Option<u32>) -> Result<()> {
+fn write_replacing_links(path: &Path, contents: &[u8], mode: Option<u32>) -> Result<()> {
     use std::io::Write;
 
+    let shown = path.display();
+
     match fs::symlink_metadata(path) {
-        Ok(_) => fs::remove_file(path).with_context(|| format!("Failed to replace existing file: {path}"))?,
+        Ok(_) => fs::remove_file(path).with_context(|| format!("Failed to replace existing file: {shown}"))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e).with_context(|| format!("Failed to inspect output path: {path}")),
+        Err(e) => return Err(e).with_context(|| format!("Failed to inspect output path: {shown}")),
     }
 
     let mut options = fs::OpenOptions::new();
@@ -624,9 +626,9 @@ fn write_replacing_links(path: &str, contents: &[u8], mode: Option<u32>) -> Resu
 
     let mut file = options
         .open(path)
-        .with_context(|| format!("Failed to create file: {path}"))?;
+        .with_context(|| format!("Failed to create file: {shown}"))?;
     file.write_all(contents)
-        .with_context(|| format!("Failed to write file: {path}"))?;
+        .with_context(|| format!("Failed to write file: {shown}"))?;
     file.sync_all().ok();
     Ok(())
 }
@@ -636,7 +638,24 @@ fn write_replacing_links(path: &str, contents: &[u8], mode: Option<u32>) -> Resu
 /// mode is left to the process umask; what matters is that an attacker cannot
 /// pre-plant a link at the output path and redirect the write elsewhere.
 pub fn write_public_file(path: &str, contents: &[u8]) -> Result<()> {
-    write_replacing_links(path, contents, None)
+    write_replacing_links(Path::new(path), contents, None)
+}
+
+/// Write a report to a path the user named. An existing regular file is
+/// replaced, as by the convert commands; anything else at `path` (a symlink, a
+/// device, a FIFO) is an error, so the write never lands elsewhere. `private`
+/// restricts the file to its owner.
+pub(crate) fn write_new_file(path: &Path, contents: &[u8], private: bool) -> Result<()> {
+    if let Ok(existing) = fs::symlink_metadata(path)
+        && !existing.is_file()
+    {
+        anyhow::bail!("Refusing to overwrite '{}': it is not a regular file", path.display());
+    }
+    if private {
+        write_private_file(&path.to_string_lossy(), contents)
+    } else {
+        write_replacing_links(path, contents, None)
+    }
 }
 
 /// Resolve `name` inside `output_dir`, refusing to write through a symlink
