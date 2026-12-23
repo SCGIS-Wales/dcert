@@ -32,6 +32,12 @@ nothing (documentation, plans) do not cut a release and wait under
   silently used the default. Every on/off setting accepts `1`, `true`, `yes`, `on` and `0`,
   `false`, `no`, `off`. `DCERT_MCP_JWKS_MAX_STALE=0` now means that no expired key is served.
 
+### Fixed
+
+- A DNS resolver that does not answer can no longer grow `dcert-mcp` by one thread for each
+  request: after 16 waiting lookups the next one fails at once. A connection to a host with
+  many addresses now ends within `--timeout`.
+
 ## 4.0.17 (2026-12-23)
 
 ### Security
