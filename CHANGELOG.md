@@ -10,6 +10,8 @@ nothing (documentation, plans) do not cut a release and wait under
 
 ## Unreleased
 
+## 4.0.21 (2026-12-23)
+
 ### Security
 
 - `dcert-mcp` passes `VAULT_*` variables, including `VAULT_TOKEN`, only to `dcert vault`
