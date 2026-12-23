@@ -10,6 +10,8 @@ nothing (documentation, plans) do not cut a release and wait under
 
 ## Unreleased
 
+## 4.0.20 (2026-12-23)
+
 ### Security
 
 - The authentication failure limit of `dcert-mcp` counts IPv6 clients per /64 and an IPv4
