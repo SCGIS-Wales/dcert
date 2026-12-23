@@ -201,7 +201,7 @@ const AUTH_FAILURE_MAX_TRACKED_ADDRS: usize = 10_000;
 /// The address a client is counted under. An IPv6 client usually holds a
 /// whole /64 and could change address for every attempt, so IPv6 is counted
 /// per /64. An IPv4 mapped address counts as the IPv4 address it holds.
-fn limiter_key(ip: IpAddr) -> IpAddr {
+pub(crate) fn limiter_key(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V6(v6) => IpAddr::V6((v6.to_bits() & (u128::MAX << 64)).into()),
         v4 => v4,
@@ -397,7 +397,7 @@ fn too_many_requests(retry_after_secs: u64) -> Response {
 }
 
 /// The TCP peer address recorded by `into_make_service_with_connect_info`.
-fn client_ip(request: &Request<Body>) -> Option<IpAddr> {
+pub(crate) fn client_ip(request: &Request<Body>) -> Option<IpAddr> {
     request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()

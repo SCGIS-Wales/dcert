@@ -24,6 +24,8 @@ Both transports are served by the `rmcp` SDK, so the HTTP transport exposes the 
 | `Host` header allowlist (DNS rebinding) | loopback names and the bind address | `DCERT_MCP_ALLOWED_HOSTS` |
 | `Origin` validation | every request carrying an `Origin` is rejected | `DCERT_MCP_ALLOWED_ORIGINS` |
 | Concurrent request limit | 64 | `DCERT_MCP_MAX_CONCURRENT_REQUESTS` |
+| Requests waiting for a slot (then `503`) | 128 | `DCERT_MCP_MAX_QUEUED_REQUESTS` |
+| Requests in progress per client (then `429`) | 16 (`0` disables) | `DCERT_MCP_MAX_CONCURRENT_PER_CLIENT` |
 | Per-request timeout | 120 seconds | `DCERT_MCP_REQUEST_TIMEOUT` |
 | Request body limit | 1 MiB | `DCERT_MCP_MAX_BODY_BYTES` |
 | Authentication failures allowed per client address | 10 (`0` disables) | `DCERT_MCP_AUTH_FAILURE_LIMIT` |
@@ -172,6 +174,8 @@ Every authentication failure returns the same bare `401 Unauthorized` with a `WW
 | `DCERT_MCP_SCOPE_WRITE` / `DCERT_MCP_SCOPE_READ` / `DCERT_MCP_SCOPE_<TOOL>` | Scopes or roles required per tool class or per tool (needs OIDC) |
 | `DCERT_MCP_JWKS_TTL` | JWKS cache lifetime in seconds (default: 3600, range: 60 to 86400) |
 | `DCERT_MCP_MAX_CONCURRENT_REQUESTS` | Concurrent in flight HTTP requests (default: 64, range: 1 to 1024) |
+| `DCERT_MCP_MAX_QUEUED_REQUESTS` | Requests that may wait for a slot before a 503 is answered (default: 128, range: 0 to 4096) |
+| `DCERT_MCP_MAX_CONCURRENT_PER_CLIENT` | Requests one client may have in progress before a 429 is answered (default: 16, range: 0 to 1024; `0` disables). A client is the token subject with OIDC, else the client address (IPv6: per /64). Clients behind one reverse proxy share an address, so raise it there |
 | `DCERT_MCP_REQUEST_TIMEOUT` | Per request timeout in seconds (default: 120, range: 1 to 3600) |
 | `DCERT_MCP_MAX_BODY_BYTES` | Largest accepted request body (default: 1048576, range: 1024 to 16777216) |
 | `DCERT_MCP_FILE_ROOT` | Directories file parameters and file targets are confined to (default: the working directory); the first is the child's working directory |
