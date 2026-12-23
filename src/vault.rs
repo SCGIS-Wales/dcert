@@ -4,6 +4,7 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::IsTerminal;
+use std::path::Path;
 
 use crate::cert::{CertProcessOpts, parse_cert_infos_from_pem};
 use crate::convert;
@@ -1099,11 +1100,13 @@ pub fn export_cert_list(entries: &[VaultCertListEntry], export_path: &str) -> Re
                 csv_escape(&entry.status),
             ));
         }
-        fs::write(export_path, &csv).with_context(|| format!("Failed to write CSV file: {export_path}"))?;
+        convert::write_new_file(Path::new(export_path), csv.as_bytes(), false)
+            .with_context(|| format!("Failed to write CSV file: {export_path}"))?;
     } else {
         // Default to JSON
         let json = serde_json::to_string_pretty(entries).with_context(|| "Failed to serialize certificate list")?;
-        fs::write(export_path, &json).with_context(|| format!("Failed to write JSON file: {export_path}"))?;
+        convert::write_new_file(Path::new(export_path), json.as_bytes(), false)
+            .with_context(|| format!("Failed to write JSON file: {export_path}"))?;
     }
 
     println!("Certificate list exported to {export_path}");
@@ -1150,11 +1153,11 @@ fn export_cert_list_xlsx(entries: &[VaultCertListEntry], export_path: &str) -> R
             .map_err(|e| anyhow::anyhow!("Failed to write cell: {e}"))?;
     }
 
-    workbook
-        .save(export_path)
-        .map_err(|e| anyhow::anyhow!("Failed to save Excel file: {e}"))?;
-
-    Ok(())
+    let contents = workbook
+        .save_to_buffer()
+        .map_err(|e| anyhow::anyhow!("Failed to build Excel file: {e}"))?;
+    convert::write_new_file(Path::new(export_path), &contents, false)
+        .with_context(|| format!("Failed to write Excel file: {export_path}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1293,7 +1296,7 @@ fn write_pfx(full_chain: &str, key_pem: &str, pfx_password: &str, pfx_path: &str
     let temp_dir = tempfile::TempDir::new().with_context(|| "Failed to create temporary directory")?;
     let cert_path = temp_dir.path().join("cert.pem");
     let key_path = temp_dir.path().join("key.pem");
-    let as_str = |p: &std::path::Path| -> Result<String> {
+    let as_str = |p: &Path| -> Result<String> {
         p.to_str()
             .map(ToString::to_string)
             .ok_or_else(|| anyhow::anyhow!("Temporary path contains invalid UTF-8: {}", p.display()))
@@ -1480,7 +1483,7 @@ pub fn kv_read_cert_key(
     cert_key_name: &str,
     key_key_name: &str,
     kv_version: u8,
-) -> Result<(String, Option<String>)> {
+) -> Result<(String, Option<zeroize::Zeroizing<String>>)> {
     let api_path = kv_api_path(kv_path, kv_version)?;
     let resp = client.get(&api_path)?;
 
@@ -1491,7 +1494,9 @@ pub fn kv_read_cert_key(
 
     let cert = data[cert_key_name].as_str().map(ToString::to_string);
 
-    let key = data[key_key_name].as_str().map(ToString::to_string);
+    let key = data[key_key_name]
+        .as_str()
+        .map(|key| zeroize::Zeroizing::new(key.to_string()));
 
     match cert {
         Some(c) => Ok((c, key)),
@@ -1527,24 +1532,7 @@ pub fn validate_from_kv(
 
     // If we have a private key, verify it matches
     if let Some(ref key) = key_pem {
-        // Write temporary files for key verification
-        let temp_dir = tempfile::TempDir::new().with_context(|| "Failed to create temp directory")?;
-        let cert_path = temp_dir.path().join("cert.pem");
-        let key_path = temp_dir.path().join("key.pem");
-        fs::write(&cert_path, &cert_pem)?;
-        fs::write(&key_path, key)?;
-
-        let key_path_str = key_path
-            .to_str()
-            .ok_or_else(|| anyhow::anyhow!("Temp key path contains invalid UTF-8"))?;
-        let cert_path_str = cert_path
-            .to_str()
-            .ok_or_else(|| anyhow::anyhow!("Temp cert path contains invalid UTF-8"))?;
-        // Both paths are local files, so the default probe settings are never used.
-        let tls = crate::tlsopts::TlsOptions::default();
-        let connection = crate::tlsopts::ConnectionOptions::default();
-        let probe = crate::tlsopts::ProbeOptions::new(&tls, &connection, crate::tls::ClientIdentity::default(), false)?;
-        match crate::cert::verify_key_matches_cert(key_path_str, cert_path_str, &probe) {
+        match crate::cert::key_matches_cert_pem(key.as_bytes(), cert_pem.as_bytes()) {
             Ok(result) => {
                 if result.matches {
                     println!(
@@ -2364,9 +2352,9 @@ mod tests {
         let key = "-----BEGIN PRIVATE KEY-----\nTESTKEY\n-----END PRIVATE KEY-----\n";
 
         let (cert_path, key_path) = write_pem_files(cert, Some(key), &base).unwrap();
-        assert!(std::path::Path::new(&cert_path).exists());
+        assert!(Path::new(&cert_path).exists());
         assert!(key_path.is_some());
-        assert!(std::path::Path::new(&key_path.unwrap()).exists());
+        assert!(Path::new(&key_path.unwrap()).exists());
 
         let written_cert = fs::read_to_string(&cert_path).unwrap();
         assert!(written_cert.contains("TEST"));
@@ -2379,7 +2367,7 @@ mod tests {
 
         let cert = "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n";
         let (cert_path, key_path) = write_pem_files(cert, None, &base).unwrap();
-        assert!(std::path::Path::new(&cert_path).exists());
+        assert!(Path::new(&cert_path).exists());
         assert!(key_path.is_none());
     }
 
@@ -2737,7 +2725,42 @@ mod tests {
         let path = temp_dir.path().join("certs.xlsx").to_str().unwrap().to_string();
         let err = export_cert_list(&[], &path).unwrap_err().to_string();
         assert!(err.contains("`xlsx` feature"), "{err}");
-        assert!(!std::path::Path::new(&path).exists());
+        assert!(!Path::new(&path).exists());
+    }
+
+    /// Every export format refuses a link, so a planted one cannot redirect
+    /// the write to a file the user never named.
+    #[cfg(unix)]
+    #[test]
+    fn export_refuses_to_follow_a_symlink() {
+        let extensions: &[&str] = if cfg!(feature = "xlsx") {
+            &["csv", "json", "xlsx"]
+        } else {
+            &["csv", "json"]
+        };
+        for extension in extensions {
+            let dir = tempfile::TempDir::new().unwrap();
+            let victim = dir.path().join("victim.txt");
+            fs::write(&victim, "do not touch").unwrap();
+            let link = dir.path().join(format!("certs.{extension}"));
+            std::os::unix::fs::symlink(&victim, &link).unwrap();
+
+            let err = format!("{:#}", export_cert_list(&[], link.to_str().unwrap()).unwrap_err());
+            assert!(err.contains("not a regular file"), "{extension}: {err}");
+            assert_eq!(fs::read_to_string(&victim).unwrap(), "do not touch", "{extension}");
+        }
+    }
+
+    #[test]
+    fn export_replaces_an_existing_report() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("certs.csv");
+        fs::write(&path, "an older and much longer report".repeat(20)).unwrap();
+        export_cert_list(&[], path.to_str().unwrap()).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "serial_number,common_name,not_before,not_after,status\n"
+        );
     }
 
     #[cfg(feature = "xlsx")]
@@ -3047,9 +3070,9 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(std::path::Path::new(&format!("{base}.crt")).exists());
-        assert!(!std::path::Path::new(&format!("{base}.key")).exists());
-        assert!(!std::path::Path::new(&format!("{base}.pfx")).exists());
+        assert!(Path::new(&format!("{base}.crt")).exists());
+        assert!(!Path::new(&format!("{base}.key")).exists());
+        assert!(!Path::new(&format!("{base}.pfx")).exists());
 
         // Issue result: key present, so the PFX is written and no PEM files.
         let issued = VaultPkiIssueData {
@@ -3074,8 +3097,8 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(std::path::Path::new(&format!("{base}.pfx")).exists());
-        assert!(!std::path::Path::new(&format!("{base}.crt")).exists());
+        assert!(Path::new(&format!("{base}.pfx")).exists());
+        assert!(!Path::new(&format!("{base}.crt")).exists());
     }
 
     #[test]

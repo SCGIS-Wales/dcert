@@ -14,6 +14,9 @@ nothing (documentation, plans) do not cut a release and wait under
 
 - `dcert-mcp` passes `VAULT_*` variables, including `VAULT_TOKEN`, only to `dcert vault`
   children. A child that probes an endpoint no longer inherits them.
+- `dcert vault validate` compares the private key with the certificate in memory. Before, it
+  wrote the key to a temporary file.
+- `dcert vault list --export` refuses a symlink, a device or a FIFO as the output file.
 
 ## 4.0.20 (2026-12-23)
 

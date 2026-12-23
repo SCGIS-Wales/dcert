@@ -5,7 +5,10 @@
 mod support;
 
 use openssl::ssl::SslVersion;
-use support::{ClientAuthMode, Identity, TEST_SERVER_CN, TlsServer, dcert_bin, json_output, test_data};
+use support::{
+    ClientAuthMode, Identity, TEST_SERVER_CN, TlsServer, dcert_bin, json_output, self_signed, spawn_fake_proxy,
+    test_data,
+};
 
 #[test]
 fn starttls_with_a_bare_host_dials_the_host_not_a_url() {
@@ -477,4 +480,47 @@ fn devices_and_fifos_are_refused_as_input_files() {
     assert_refused_at_once(&["verify-key", fifo, "--key", fifo]);
     assert_refused_at_once(&["check", "https://127.0.0.1:1", "--data-file", fifo]);
     assert_refused_at_once(&["check", "https://127.0.0.1:1", "--headers-file", "/dev/zero"]);
+}
+
+/// The private key read from Vault is compared in memory. The temporary
+/// directory does not exist, so any attempt to write a file there fails.
+#[test]
+fn validate_from_kv_creates_no_temp_files() {
+    let pair = self_signed(TEST_SERVER_CN);
+    let secret = serde_json::json!({ "data": { "data": {
+        "cert": String::from_utf8(pair.cert.to_pem().unwrap()).unwrap(),
+        "key": String::from_utf8(pair.key.private_key_to_pem_pkcs8().unwrap()).unwrap(),
+    }}})
+    .to_string();
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{secret}",
+        secret.len()
+    );
+    let port = spawn_fake_proxy(Box::leak(reply.into_bytes().into_boxed_slice()));
+
+    let dir = tempfile::tempdir().unwrap();
+    let output = dcert_bin()
+        .args([
+            "vault",
+            "validate",
+            "secret/certs/app",
+            "--cert-key",
+            "cert",
+            "--key-key",
+            "key",
+        ])
+        .args(["--kv-version", "2"])
+        .env("VAULT_ADDR", format!("http://127.0.0.1:{port}"))
+        .env("VAULT_TOKEN", "test-token")
+        .env("TMPDIR", dir.path().join("absent"))
+        .env("NO_PROXY", "127.0.0.1")
+        .output()
+        .expect("failed to run dcert");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stdout: {stdout}; stderr: {stderr}");
+    assert!(
+        stdout.contains("Private key matches certificate"),
+        "stdout: {stdout}; stderr: {stderr}"
+    );
 }

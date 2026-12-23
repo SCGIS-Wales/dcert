@@ -591,10 +591,12 @@ pub fn verify_key_matches_cert(
         read_capped(Path::new(key_path), MAX_INPUT_FILE_BYTES, "private key").map(zeroize::Zeroizing::new)?;
     let private_key = PKey::private_key_from_pem(&key_data)
         .map_err(|e| anyhow::anyhow!("Failed to parse private key '{key_path}': {e}"))?;
-
-    let key_type = pkey_algorithm(&private_key);
-    let key_size_bits = private_key.bits();
-    debug_log!(debug, "Key type: {} ({} bits)", key_type, key_size_bits);
+    debug_log!(
+        debug,
+        "Key type: {} ({} bits)",
+        pkey_algorithm(&private_key),
+        private_key.bits()
+    );
 
     // Load certificate PEM data
     let cert_pem = if target.starts_with("https://") || probe.tls.starttls.is_some() {
@@ -604,9 +606,31 @@ pub fn verify_key_matches_cert(
         read_capped_string(Path::new(target), MAX_INPUT_FILE_BYTES, "certificate")?
     };
 
+    compare_key_with_cert(&private_key, cert_pem.as_bytes(), debug)
+}
+
+/// Whether `key_pem` is the private key of the first certificate in `cert_pem`.
+///
+/// Works in memory, so a key that came from Vault never touches the disk.
+pub fn key_matches_cert_pem(key_pem: &[u8], cert_pem: &[u8]) -> Result<KeyMatchResult> {
+    let private_key = openssl::pkey::PKey::private_key_from_pem(key_pem)
+        .map_err(|e| anyhow::anyhow!("Failed to parse private key: {e}"))?;
+    compare_key_with_cert(&private_key, cert_pem, false)
+}
+
+/// Compare `private_key` with the first certificate in `cert_pem`.
+fn compare_key_with_cert(
+    private_key: &openssl::pkey::PKey<openssl::pkey::Private>,
+    cert_pem: &[u8],
+    debug: bool,
+) -> Result<KeyMatchResult> {
+    use crate::debug::debug_log;
+    let key_type = pkey_algorithm(private_key);
+    let key_size_bits = private_key.bits();
+
     // Parse the first certificate
-    let cert = openssl::x509::X509::from_pem(cert_pem.as_bytes())
-        .map_err(|e| anyhow::anyhow!("Failed to parse PEM certificate: {e}"))?;
+    let cert =
+        openssl::x509::X509::from_pem(cert_pem).map_err(|e| anyhow::anyhow!("Failed to parse PEM certificate: {e}"))?;
 
     let cert_subject = format_x509_name(cert.subject_name());
     debug_log!(debug, "Certificate subject: {}", cert_subject);
@@ -1125,6 +1149,33 @@ pub mod tests {
         // At least the leaf cert should have extended key usage
         let has_eku = infos.iter().any(|c| c.extended_key_usage.is_some());
         assert!(has_eku, "at least one cert in chain should have EKU");
+    }
+
+    #[test]
+    fn key_matches_cert_pem_agrees_with_the_file_based_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = crate::testutil::self_signed("one.example");
+        let two = crate::testutil::self_signed("two.example");
+        let tls = crate::tlsopts::TlsOptions::default();
+        let connection = crate::tlsopts::ConnectionOptions::default();
+        let probe =
+            crate::tlsopts::ProbeOptions::new(&tls, &connection, crate::tls::ClientIdentity::default(), false).unwrap();
+        for (key, expected) in [(&one.key, true), (&two.key, false)] {
+            let key_pem = key.private_key_to_pem_pkcs8().unwrap();
+            let cert_pem = one.cert.to_pem().unwrap();
+            let (key_path, cert_path) = (dir.path().join("a.key"), dir.path().join("a.pem"));
+            std::fs::write(&key_path, &key_pem).unwrap();
+            std::fs::write(&cert_path, &cert_pem).unwrap();
+
+            let from_files =
+                verify_key_matches_cert(key_path.to_str().unwrap(), cert_path.to_str().unwrap(), &probe).unwrap();
+            let in_memory = key_matches_cert_pem(&key_pem, &cert_pem).unwrap();
+            assert_eq!(in_memory.matches, expected);
+            assert_eq!(
+                serde_json::to_value(&in_memory).unwrap(),
+                serde_json::to_value(&from_files).unwrap()
+            );
+        }
     }
 
     // ---------------------------------------------------------------
