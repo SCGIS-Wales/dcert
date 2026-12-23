@@ -294,7 +294,7 @@ jobs:
       # Prebuilt binaries rather than `cargo install`, which rebuilt each
       # tool from source on every run.
       - name: Install audit tooling
-        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-audit,cargo-deny,cargo-cyclonedx
 
@@ -900,7 +900,7 @@ jobs:
           restore-keys: ${{ runner.os }}-22.04-${{ matrix.target }}-cargo-
 
       - name: Install cargo-auditable
-        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-auditable
 
@@ -964,7 +964,7 @@ jobs:
           restore-keys: macos-intel-cargo-
 
       - name: Install cargo-auditable
-        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-auditable
 
@@ -1032,7 +1032,7 @@ jobs:
           restore-keys: macos-arm-cargo-
 
       - name: Install cargo-auditable
-        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-auditable
 
@@ -1136,7 +1136,7 @@ jobs:
           restore-keys: windows-msvc-cargo-
 
       - name: Install cargo-auditable
-        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-auditable
 
