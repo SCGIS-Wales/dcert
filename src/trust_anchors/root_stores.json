@@ -2383,7 +2383,6 @@
    "name": "emSign ECC Root CA - G3",
    "owner": "eMudhra Technologies Limited",
    "stores": [
-    "apple",
     "microsoft"
    ]
   },
@@ -2404,7 +2403,6 @@
    "stores": [
     "mozilla",
     "chrome",
-    "apple",
     "microsoft"
    ],
    "limits": {

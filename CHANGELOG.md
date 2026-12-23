@@ -10,6 +10,11 @@ nothing (documentation, plans) do not cut a release and wait under
 
 ## Unreleased
 
+### Changed
+
+- Root stores refreshed from CCADB: Apple no longer trusts emSign Root CA - G1 and emSign
+  ECC Root CA - G3, so `root_trust.root_stores` no longer lists `apple` for them.
+
 ## 4.0.21 (2026-12-23)
 
 ### Security
