@@ -27,7 +27,7 @@ use openssl::pkey::{PKey, Private};
 use openssl::rsa::Rsa;
 use openssl::ssl::{AlpnError, SslAcceptor, SslMethod, SslRef, SslVerifyMode, SslVersion};
 use openssl::x509::extension::{BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAlternativeName};
-use openssl::x509::{X509, X509Name, X509NameBuilder, X509NameRef};
+use openssl::x509::{X509, X509Name, X509NameBuilder, X509NameRef, X509Req};
 
 /// Common name of every generated leaf certificate and of the committed
 /// fixture, so tests can assert on it regardless of the identity in use.
@@ -138,6 +138,45 @@ fn generate_pki() -> TestPki {
     let rsa = issue_leaf(&ca, rsa_key());
     let ecdsa = issue_leaf(&ca, ecdsa_key());
     TestPki { ca, rsa, ecdsa }
+}
+
+/// Common name that retitles a terminal when it is printed unescaped.
+pub const HOSTILE_CN: &str = "evil\x1b]0;pwned\x07.example";
+
+/// [`HOSTILE_CN`] as `dcert` must print it.
+pub const HOSTILE_CN_ESCAPED: &str = "evil\\u{1b}]0;pwned\\u{7}.example";
+
+/// A self signed certificate whose subject and issuer carry `common_name`.
+pub fn self_signed(common_name: &str) -> KeyPair {
+    let key = ecdsa_key();
+    let subject = name(common_name);
+    let mut builder = X509::builder().expect("x509 builder");
+    builder.set_version(2).expect("version");
+    builder.set_serial_number(&serial()).expect("serial");
+    builder.set_subject_name(&subject).expect("subject");
+    builder.set_issuer_name(&subject).expect("issuer");
+    builder.set_pubkey(&key).expect("pubkey");
+    builder
+        .set_not_before(&Asn1Time::days_from_now(0).expect("now"))
+        .expect("not before");
+    builder
+        .set_not_after(&Asn1Time::days_from_now(90).expect("later"))
+        .expect("not after");
+    builder.sign(&key, MessageDigest::sha256()).expect("sign");
+    KeyPair {
+        key,
+        cert: builder.build(),
+    }
+}
+
+/// A PEM certificate request whose subject carries `common_name`.
+pub fn csr_pem(common_name: &str) -> Vec<u8> {
+    let key = ecdsa_key();
+    let mut builder = X509Req::builder().expect("request builder");
+    builder.set_subject_name(&name(common_name)).expect("subject");
+    builder.set_pubkey(&key).expect("pubkey");
+    builder.sign(&key, MessageDigest::sha256()).expect("sign");
+    builder.build().to_pem().expect("request to PEM")
 }
 
 fn issue_leaf(ca: &KeyPair, key: PKey<Private>) -> KeyPair {

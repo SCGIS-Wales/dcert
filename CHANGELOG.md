@@ -15,6 +15,9 @@ nothing (documentation, plans) do not cut a release and wait under
 - `serde` 1.0.230 (1.0.229 was withdrawn), `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659) and a
   newer Debian base image with the glibc and shadow fixes (CVE-2026-136270 and
   CVE-2026-150246).
+- Certificate names are escaped on every human readable output path (`verify-key`,
+  `csr validate`, chain diff, `convert`, expiry warnings and `vault renew`), so a hostile
+  certificate cannot send escape sequences to the terminal. JSON and YAML are unchanged.
 
 ## 4.0.16 (2026-12-06)
 

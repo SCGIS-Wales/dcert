@@ -1651,14 +1651,14 @@ pub fn renew_certificate(client: &VaultClient, req: &RenewRequest<'_>) -> Result
     // Step 3: Display current cert details
     println!();
     println!("{}", "Current certificate:".bold());
-    println!("  Common Name  : {cn}");
+    println!("  Common Name  : {}", crate::debug::display_safe(cn));
     if !sans.is_empty() {
-        println!("  SANs         : {}", sans.join(", "));
+        println!("  SANs         : {}", crate::debug::display_safe_list(&sans));
     }
     if !ip_sans.is_empty() {
-        println!("  IP SANs      : {}", ip_sans.join(", "));
+        println!("  IP SANs      : {}", crate::debug::display_safe_list(&ip_sans));
     }
-    println!("  Issuer       : {}", info.issuer);
+    println!("  Issuer       : {}", crate::debug::display_safe(&info.issuer));
     println!("  Not After    : {}", info.not_after);
     let status = if info.is_expired {
         "EXPIRED".red().to_string()

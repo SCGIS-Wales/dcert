@@ -86,6 +86,15 @@ pub fn display_safe(text: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
+/// `items` joined with `", "`, each one escaped with [`display_safe`].
+pub fn display_safe_list(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|item| display_safe(item))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Remove PEM private key blocks from free text before it is displayed, so
 /// an error message that quotes a key file (or a stream that echoed one)
 /// never puts key material on a terminal or in a log. Returns a new string;
@@ -147,6 +156,14 @@ mod tests {
         assert_eq!(
             sanitize_url("http://user:hunter2@proxy.corp:3128"),
             "http://user:****@proxy.corp:3128/"
+        );
+    }
+
+    #[test]
+    fn display_safe_list_escapes_every_entry() {
+        assert_eq!(
+            display_safe_list(&["DNS:a".to_string(), "DNS:\x1b[2J".to_string()]),
+            "DNS:a, DNS:\\u{1b}[2J"
         );
     }
 

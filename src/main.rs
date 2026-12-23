@@ -567,7 +567,10 @@ fn print_single_result(result: &cert::KeyMatchResult, cert_path: Option<&str>, k
     }
     println!("  Key type       : {}", result.key_type);
     println!("  Key size       : {} bits", result.key_size_bits);
-    println!("  Cert subject   : {}", result.cert_subject);
+    println!(
+        "  Cert subject   : {}",
+        dcert::debug::display_safe(&result.cert_subject)
+    );
     println!("  Cert key algo  : {}", result.cert_public_key_algorithm);
     println!("  Cert key size  : {} bits", result.cert_public_key_size_bits);
     if !result.details.is_empty() {
@@ -753,9 +756,12 @@ fn run_csr_create(args: cli::CsrCreateArgs) -> Result<i32> {
         println!("  Key algorithm     : {}", result.key_algorithm);
         println!("  Key size          : {} bits", result.key_size_bits);
         println!("  Signature algo    : {}", result.signature_algorithm);
-        println!("  Subject           : {}", result.subject);
+        println!("  Subject           : {}", dcert::debug::display_safe(&result.subject));
         if !result.sans.is_empty() {
-            println!("  SANs              : {}", result.sans.join(", "));
+            println!(
+                "  SANs              : {}",
+                dcert::debug::display_safe_list(&result.sans)
+            );
         }
         println!(
             "  Key encrypted     : {}",
@@ -806,11 +812,11 @@ fn print_csr_validation_pretty(result: &csr::CsrValidationResult) {
     ];
     for (label, value) in rows {
         if let Some(v) = value {
-            println!("  {label} : {v}");
+            println!("  {label} : {}", dcert::debug::display_safe(v));
         }
     }
     for ou in &subject.organizational_units {
-        println!("  Org Unit       : {ou}");
+        println!("  Org Unit       : {}", dcert::debug::display_safe(ou));
     }
     println!();
 
@@ -823,7 +829,7 @@ fn print_csr_validation_pretty(result: &csr::CsrValidationResult) {
     if !result.subject_alternative_names.is_empty() {
         println!("{}", "Subject Alternative Names:".bold());
         for san in &result.subject_alternative_names {
-            println!("  {san}");
+            println!("  {}", dcert::debug::display_safe(san));
         }
         println!();
     }
@@ -1398,8 +1404,9 @@ fn print_policy_report(target: &str, report: &dcert::tlspolicy::conformance::Pol
             dcert::tlspolicy::conformance::Expected::Reject => "reject",
         };
         println!(
-            "    {badge} {:<16} {subject}: expected {expected}, observed {}{}",
+            "    {badge} {:<16} {}: expected {expected}, observed {}{}",
             format!("{:?}", c.kind),
+            dcert::debug::display_safe(&subject),
             c.observed,
             if c.evidence.is_empty() {
                 String::new()
@@ -2181,7 +2188,7 @@ fn print_explanations_pretty(answers: &[kbref::Explanation]) {
         println!(
             "{} {} {}",
             a.kind.to_uppercase().cyan().bold(),
-            a.subject.bold(),
+            dcert::debug::display_safe(&a.subject).bold(),
             format!("[{}]", a.service).dimmed()
         );
         for line in output::wrap_lines(&a.summary, 96) {
