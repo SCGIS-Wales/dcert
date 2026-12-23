@@ -38,12 +38,12 @@ pub fn alert_record(level: u8, description: u8) -> [u8; 7] {
 
 /// Serve `shape` on `127.0.0.1:0` from a background thread; returns the address.
 pub fn spawn(shape: SimShape) -> SocketAddr {
-    spawn_on("127.0.0.1:0", shape)
+    spawn_on(TcpListener::bind("127.0.0.1:0").expect("bind the simulator"), shape)
 }
 
-/// Serve `shape` on `bind` (for example `127.0.0.2:0`) from a background thread.
-pub fn spawn_on(bind: &str, shape: SimShape) -> SocketAddr {
-    let listener = TcpListener::bind(bind).expect("bind the simulator");
+/// Serve `shape` on `listener` from a background thread. The caller binds it,
+/// so a test that needs one port on two addresses keeps the port it was given.
+pub fn spawn_on(listener: TcpListener, shape: SimShape) -> SocketAddr {
     let addr = listener.local_addr().expect("simulator address");
     std::thread::spawn(move || {
         for conn in listener.incoming() {

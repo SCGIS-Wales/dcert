@@ -1,7 +1,6 @@
 use anyhow::{Context, Result};
 use colored::*;
 use pem_rfc7468::LineEnding;
-use std::fs;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use url::Url;
@@ -609,7 +608,11 @@ pub fn process_target(
         let pem = conn.pem_data.clone();
         (pem, Some(conn))
     } else {
-        let pem = fs::read_to_string(target).with_context(|| format!("Failed to read PEM file: {target}"))?;
+        let pem = crate::fileio::read_capped_string(
+            std::path::Path::new(target),
+            crate::limits::MAX_INPUT_FILE_BYTES,
+            "PEM file",
+        )?;
         (pem, None)
     };
 

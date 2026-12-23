@@ -35,6 +35,9 @@ pub const DEFAULT_BODY_LIMIT: usize = 16 * 1024;
 pub const MAX_BODY_LIMIT: usize = 1024 * 1024;
 const _: () = assert!(DEFAULT_BODY_LIMIT <= MAX_BODY_LIMIT);
 
+/// Largest input dcert reads from stdin or from a file it is given.
+pub const MAX_INPUT_FILE_BYTES: usize = 10 * 1024 * 1024;
+
 /// `dcert tls-scan --max-handshakes`: handshakes one scan may make.
 pub const DEFAULT_MAX_HANDSHAKES: u64 = 120;
 /// Accepted `--max-handshakes` values.

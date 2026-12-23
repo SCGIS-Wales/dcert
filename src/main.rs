@@ -3,23 +3,21 @@ use clap::CommandFactory;
 use clap::Parser;
 use colored::*;
 use dcert::{cert, cli, convert, csr, diagnose, kbref, output, tlsopts, trust, vault};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use cli::{CheckArgs, Cli, Command, HttpMethod, KNOWN_SUBCOMMANDS, OutputFormat, exit_code};
+use dcert::fileio::{read_capped, read_capped_string};
+use dcert::limits::MAX_INPUT_FILE_BYTES;
 use dcert::tls::ClientIdentity;
 use output::{
     StructuredOutput, TargetResult, check_expiry_warnings, export_pem_chain, export_pem_text, output_results,
     print_diff, print_structured, process_target,
 };
 use tlsopts::ProbeOptions;
-
-/// Maximum size for stdin input (10 MB). Prevents OOM from accidentally
-/// piping huge files. 10 MB is generous enough for large PEM bundles
-/// containing 50+ certificates.
-const MAX_STDIN_SIZE: usize = 10 * 1024 * 1024;
 
 /// Conventional Unix exit code for SIGINT-terminated processes (128 + SIGINT(2)).
 const EXIT_INTERRUPTED: i32 = 130;
@@ -111,7 +109,7 @@ fn run_check_with_stdin(mut args: CheckArgs, pre_read_stdin: Option<String>) -> 
 
     // Headers from --headers-file join the --header values.
     if let Some(ref path) = args.headers_file {
-        let text = std::fs::read_to_string(path).with_context(|| format!("Failed to read headers file: {path}"))?;
+        let text = read_capped_string(Path::new(path), MAX_INPUT_FILE_BYTES, "headers file")?;
         let extra = cli::parse_headers_file(&text).map_err(|e| anyhow::anyhow!("--headers-file {path}: {e}"))?;
         args.header.extend(extra);
     }
@@ -120,7 +118,7 @@ fn run_check_with_stdin(mut args: CheckArgs, pre_read_stdin: Option<String>) -> 
     let body_data: Option<Vec<u8>> = if let Some(ref data) = args.data {
         Some(data.as_bytes().to_vec())
     } else if let Some(ref path) = args.data_file {
-        Some(std::fs::read(path).with_context(|| format!("Failed to read data file: {path}"))?)
+        Some(read_capped(Path::new(path), MAX_INPUT_FILE_BYTES, "data file")?)
     } else {
         None
     };
@@ -164,13 +162,13 @@ fn run_check_with_stdin(mut args: CheckArgs, pre_read_stdin: Option<String>) -> 
                 let mut buf = Vec::new();
                 std::io::stdin()
                     .lock()
-                    .take(MAX_STDIN_SIZE as u64 + 1)
+                    .take(MAX_INPUT_FILE_BYTES as u64 + 1)
                     .read_to_end(&mut buf)
                     .with_context(|| "Failed to read from stdin")?;
-                if buf.len() > MAX_STDIN_SIZE {
+                if buf.len() > MAX_INPUT_FILE_BYTES {
                     return Err(anyhow::anyhow!(
                         "Stdin input exceeds {} MB limit",
-                        MAX_STDIN_SIZE / (1024 * 1024)
+                        MAX_INPUT_FILE_BYTES / (1024 * 1024)
                     ));
                 }
                 String::from_utf8_lossy(&buf).to_string()
@@ -210,9 +208,7 @@ fn run_check_with_stdin(mut args: CheckArgs, pre_read_stdin: Option<String>) -> 
     let kb = if args.no_diagnose {
         None
     } else {
-        Some(diagnose::KnowledgeBase::load(
-            args.kb_file.as_deref().map(std::path::Path::new),
-        )?)
+        Some(diagnose::KnowledgeBase::load(args.kb_file.as_deref().map(Path::new))?)
     };
     // The reference base explains what a CloudFront or API Gateway response
     // means; it rides along with the diagnostics pass and is skipped with it.
@@ -504,7 +500,7 @@ fn run_convert(args: cli::ConvertArgs) -> Result<i32> {
 /// Scans for files with `.crt` or `.pem` extensions that have a corresponding `.key`
 /// file with the same base name (e.g. `server.crt` + `server.key`, `app.pem` + `app.key`).
 fn discover_cert_key_pairs(dir: &str) -> Result<Vec<(String, String)>> {
-    let dir_path = std::path::Path::new(dir);
+    let dir_path = Path::new(dir);
     if !dir_path.is_dir() {
         return Err(anyhow::anyhow!("'{dir}' is not a directory"));
     }
@@ -767,8 +763,7 @@ fn run_csr_create(args: cli::CsrCreateArgs) -> Result<i32> {
 }
 
 fn run_csr_validate(args: cli::CsrValidateArgs) -> Result<i32> {
-    let pem_data = std::fs::read_to_string(&args.csr_file)
-        .with_context(|| format!("Failed to read CSR file: {}", args.csr_file))?;
+    let pem_data = read_capped_string(Path::new(&args.csr_file), MAX_INPUT_FILE_BYTES, "CSR file")?;
 
     let result = csr::validate_csr(&pem_data)?;
 
@@ -2066,7 +2061,7 @@ fn run_kb(args: cli::KbArgs) -> Result<i32> {
     use cli::KbMode;
     match args.mode {
         KbMode::List { format, kb_file } => {
-            let kb = diagnose::KnowledgeBase::load(kb_file.as_deref().map(std::path::Path::new))?;
+            let kb = diagnose::KnowledgeBase::load(kb_file.as_deref().map(Path::new))?;
             #[derive(serde::Serialize)]
             struct Row<'a> {
                 id: &'a str,
@@ -2093,7 +2088,7 @@ fn run_kb(args: cli::KbArgs) -> Result<i32> {
             Ok(exit_code::SUCCESS)
         }
         KbMode::Show { id, format, kb_file } => {
-            let kb = diagnose::KnowledgeBase::load(kb_file.as_deref().map(std::path::Path::new))?;
+            let kb = diagnose::KnowledgeBase::load(kb_file.as_deref().map(Path::new))?;
             let entry = kb
                 .get(&id)
                 .ok_or_else(|| anyhow::anyhow!("no knowledge base entry with id '{id}'"))?;
@@ -2216,11 +2211,11 @@ fn main() {
             let mut buf = Vec::new();
             if std::io::stdin()
                 .lock()
-                .take(MAX_STDIN_SIZE as u64 + 1)
+                .take(MAX_INPUT_FILE_BYTES as u64 + 1)
                 .read_to_end(&mut buf)
                 .is_ok()
                 && !buf.is_empty()
-                && buf.len() <= MAX_STDIN_SIZE
+                && buf.len() <= MAX_INPUT_FILE_BYTES
             {
                 // Re-parse with "check -" injected so clap builds the default CheckArgs
                 let new_args = vec![

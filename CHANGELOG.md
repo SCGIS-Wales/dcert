@@ -16,6 +16,13 @@ nothing (documentation, plans) do not cut a release and wait under
   newer Debian base image with the glibc and shadow fixes (CVE-2026-136270 and
   CVE-2026-150246).
 
+### Fixed
+
+- Input files (certificates, keys, CSRs, PKCS12 client identities, `--data-file`,
+  `--headers-file` and the knowledge base file) must be regular files of at most 10 MiB.
+  A FIFO or a device no longer blocks the command or exhausts memory. Pipe the input to
+  `dcert check -` in place of a shell process substitution.
+
 ## 4.0.16 (2026-12-06)
 
 ### Changed

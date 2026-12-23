@@ -1,11 +1,15 @@
 use anyhow::Result;
 use openssl::hash::MessageDigest;
 use std::net::IpAddr;
+use std::path::Path;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use x509_parser::certificate::X509Certificate;
 use x509_parser::extensions::{GeneralName, ParsedExtension};
 use x509_parser::prelude::FromDer;
+
+use crate::fileio::{read_capped, read_capped_string};
+use crate::limits::MAX_INPUT_FILE_BYTES;
 
 pub const OID_X509_SCT_LIST: x509_parser::asn1_rs::Oid<'static> =
     x509_parser::oid_registry::asn1_rs::oid!(1.3.6.1.4.1.11129.2.4.2);
@@ -583,9 +587,8 @@ pub fn verify_key_matches_cert(
     // Load private key
     debug_log!(debug, "Loading private key from: {}", key_path);
     // Zeroizing: the PEM bytes hold the private key and are wiped on drop.
-    let key_data = std::fs::read(key_path)
-        .map(zeroize::Zeroizing::new)
-        .map_err(|e| anyhow::anyhow!("Failed to read private key '{key_path}': {e}"))?;
+    let key_data =
+        read_capped(Path::new(key_path), MAX_INPUT_FILE_BYTES, "private key").map(zeroize::Zeroizing::new)?;
     let private_key = PKey::private_key_from_pem(&key_data)
         .map_err(|e| anyhow::anyhow!("Failed to parse private key '{key_path}': {e}"))?;
 
@@ -598,7 +601,7 @@ pub fn verify_key_matches_cert(
         debug_log!(debug, "Fetching certificate from: {}", target);
         fetch_chain_pem(target, probe)?
     } else {
-        std::fs::read_to_string(target).map_err(|e| anyhow::anyhow!("Failed to read certificate '{target}': {e}"))?
+        read_capped_string(Path::new(target), MAX_INPUT_FILE_BYTES, "certificate")?
     };
 
     // Parse the first certificate
