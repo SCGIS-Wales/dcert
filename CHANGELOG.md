@@ -10,6 +10,8 @@ nothing (documentation, plans) do not cut a release and wait under
 
 ## Unreleased
 
+## 4.0.23 (2026-12-23)
+
 ### Changed
 
 - The opt-in `vendored` Cargo feature builds OpenSSL 4.0.4 in place of 3.6.3, which is out of
