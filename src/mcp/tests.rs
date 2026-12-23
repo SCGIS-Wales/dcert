@@ -1978,13 +1978,16 @@ fn allowed_hosts_honours_the_operator_override() {
 
 #[test]
 fn debug_flag_only_honours_truthy_values() {
+    let mut env = EnvGuard::unset_all(&["DCERT_MCP_DEBUG"]);
+    assert!(!debug_enabled());
     for on in ["1", "true", "TRUE", "yes", "On", " 1 "] {
-        assert!(debug_enabled_from(Some(on)), "{on:?} should enable debug");
+        env.set("DCERT_MCP_DEBUG", on);
+        assert!(debug_enabled(), "{on:?} should enable debug");
     }
     for off in ["0", "false", "no", "off", "", "maybe"] {
-        assert!(!debug_enabled_from(Some(off)), "{off:?} must not enable debug");
+        env.set("DCERT_MCP_DEBUG", off);
+        assert!(!debug_enabled(), "{off:?} must not enable debug");
     }
-    assert!(!debug_enabled_from(None));
 }
 
 /// A child that reads stdin must see EOF at once: the server's own stdin is
@@ -2968,11 +2971,10 @@ async fn diagnose_endpoint_refuses_no_verify_by_default() {
 
 #[test]
 fn bearer_tls_warning_only_for_authenticated_non_loopback_binds_without_confirmation() {
-    assert!(bearer_needs_tls_warning(true, false, None));
-    assert!(bearer_needs_tls_warning(true, false, Some("0")));
-    assert!(!bearer_needs_tls_warning(true, false, Some("1")));
-    assert!(!bearer_needs_tls_warning(true, true, None));
-    assert!(!bearer_needs_tls_warning(false, false, None));
+    assert!(bearer_needs_tls_warning(true, false, false));
+    assert!(!bearer_needs_tls_warning(true, false, true));
+    assert!(!bearer_needs_tls_warning(true, true, false));
+    assert!(!bearer_needs_tls_warning(false, false, false));
 }
 
 // ---------------------------------------------------------------
@@ -3028,14 +3030,19 @@ const OIDC_VARS: &[&str] = &[
 #[test]
 fn oidc_is_off_without_an_issuer() {
     let _env = EnvGuard::unset_all(OIDC_VARS);
-    assert!(matches!(build_oidc_validator(), Ok(None)));
+    assert!(matches!(
+        build_oidc_validator(&HttpSettings::from_env().expect("settings")),
+        Ok(None)
+    ));
 }
 
 #[test]
 fn oidc_issuer_without_audience_is_an_error() {
     let mut env = EnvGuard::unset_all(OIDC_VARS);
     env.set("DCERT_MCP_OIDC_ISSUER", "https://idp.example.com");
-    let err = build_oidc_validator().err().expect("refused");
+    let err = build_oidc_validator(&HttpSettings::from_env().expect("settings"))
+        .err()
+        .expect("refused");
     assert!(err.contains("DCERT_MCP_OIDC_AUDIENCE"), "{err}");
 }
 
@@ -3044,7 +3051,9 @@ fn oidc_validator_that_cannot_be_built_is_an_error() {
     let mut env = EnvGuard::unset_all(OIDC_VARS);
     env.set("DCERT_MCP_OIDC_ISSUER", "http://idp.example.com");
     env.set("DCERT_MCP_OIDC_AUDIENCE", "dcert");
-    let err = build_oidc_validator().err().expect("refused");
+    let err = build_oidc_validator(&HttpSettings::from_env().expect("settings"))
+        .err()
+        .expect("refused");
     assert!(err.starts_with("refusing to start"), "{err}");
 }
 
@@ -3134,11 +3143,25 @@ async fn verify_key_match_confines_the_target_and_checks_destinations() {
     assert!(text.contains(DENY_PRIVATE_TARGETS_VAR), "{text}");
 }
 
-/// Start HTTP mode with `token` and return the refusal, if any. The bind
-/// address is invalid, so an accepted token fails later, on the bind.
-fn http_start_error(token: &str) -> String {
-    let mut env = EnvGuard::unset_all(&["DCERT_MCP_AUTH_TOKEN", "DCERT_MCP_OIDC_ISSUER"]);
-    env.set("DCERT_MCP_AUTH_TOKEN", token);
+/// Every variable `HttpSettings` reads.
+const HTTP_SETTINGS_VARS: &[&str] = &[
+    "DCERT_MCP_MAX_BODY_BYTES",
+    "DCERT_MCP_MAX_CONCURRENT_REQUESTS",
+    "DCERT_MCP_REQUEST_TIMEOUT",
+    "DCERT_MCP_SESSION_TTL",
+    "DCERT_MCP_JWKS_TTL",
+    "DCERT_MCP_JWKS_MAX_STALE",
+    "DCERT_MCP_ALLOW_INSECURE",
+    "DCERT_MCP_BEHIND_TLS",
+];
+
+/// Start HTTP mode with one variable set and return why it did not start. The
+/// bind address is invalid, so an accepted value fails later, on the bind.
+fn http_start_error(name: &'static str, value: &str) -> String {
+    let mut env = EnvGuard::unset_all(HTTP_SETTINGS_VARS);
+    env.set("DCERT_MCP_AUTH_TOKEN", "");
+    env.set("DCERT_MCP_OIDC_ISSUER", "");
+    env.set(name, value);
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let config = test_config(PathBuf::from("dcert"));
     runtime
@@ -3149,7 +3172,7 @@ fn http_start_error(token: &str) -> String {
 
 #[test]
 fn static_token_under_32_chars_refuses_to_start() {
-    let err = http_start_error(&"x".repeat(31));
+    let err = http_start_error("DCERT_MCP_AUTH_TOKEN", &"x".repeat(31));
     assert!(
         err.starts_with("refusing to start: ") && err.contains("DCERT_MCP_AUTH_TOKEN") && err.contains("32"),
         "{err}"
@@ -3158,12 +3181,85 @@ fn static_token_under_32_chars_refuses_to_start() {
 
 #[test]
 fn static_token_of_32_chars_is_accepted() {
-    let err = http_start_error(&"x".repeat(32));
+    let err = http_start_error("DCERT_MCP_AUTH_TOKEN", &"x".repeat(32));
     assert!(!err.contains("DCERT_MCP_AUTH_TOKEN"), "{err}");
 }
 
 #[test]
 fn whitespace_only_token_is_refused() {
-    let err = http_start_error(&" ".repeat(40));
+    let err = http_start_error("DCERT_MCP_AUTH_TOKEN", &" ".repeat(40));
     assert!(err.contains("DCERT_MCP_AUTH_TOKEN"), "{err}");
+}
+
+#[test]
+fn invalid_body_limit_refuses_to_start() {
+    let err = http_start_error("DCERT_MCP_MAX_BODY_BYTES", "1mb");
+    assert!(
+        err.starts_with("refusing to start: ") && err.contains("DCERT_MCP_MAX_BODY_BYTES") && err.contains("'1mb'"),
+        "{err}"
+    );
+}
+
+#[test]
+fn zero_request_timeout_is_refused() {
+    let err = http_start_error("DCERT_MCP_REQUEST_TIMEOUT", "0");
+    assert!(
+        err.contains("DCERT_MCP_REQUEST_TIMEOUT") && err.contains("between 1 and 3600"),
+        "{err}"
+    );
+}
+
+#[test]
+fn every_http_setting_refuses_a_value_it_cannot_use() {
+    for name in HTTP_SETTINGS_VARS {
+        let err = http_start_error(name, "maybe");
+        assert!(err.contains(name), "{name}: {err}");
+    }
+    let err = http_start_error("DCERT_MCP_MAX_CONCURRENT_REQUESTS", "1025");
+    assert!(err.contains("between 1 and 1024"), "{err}");
+}
+
+#[test]
+fn flag_accepts_all_eight_spellings() {
+    let mut env = EnvGuard::unset_all(&["DCERT_MCP_BEHIND_TLS"]);
+    for (raw, expected) in [
+        ("1", true),
+        ("true", true),
+        ("YES", true),
+        ("On", true),
+        ("0", false),
+        ("false", false),
+        ("no", false),
+        ("OFF", false),
+    ] {
+        env.set("DCERT_MCP_BEHIND_TLS", raw);
+        assert_eq!(env_flag("DCERT_MCP_BEHIND_TLS", !expected), Ok(expected), "{raw}");
+    }
+    env.set("DCERT_MCP_BEHIND_TLS", " ");
+    assert_eq!(env_flag("DCERT_MCP_BEHIND_TLS", true), Ok(true));
+}
+
+#[test]
+fn flag_rejects_maybe() {
+    let mut env = EnvGuard::unset_all(&["DCERT_MCP_ALLOW_NO_VERIFY"]);
+    assert_eq!(check_tool_flags(), Ok(()));
+    env.set("DCERT_MCP_ALLOW_NO_VERIFY", "maybe");
+    let err = check_tool_flags().expect_err("refused");
+    assert!(
+        err.contains("DCERT_MCP_ALLOW_NO_VERIFY") && err.contains("maybe"),
+        "{err}"
+    );
+}
+
+#[test]
+fn unset_values_take_documented_defaults() {
+    let _env = EnvGuard::unset_all(HTTP_SETTINGS_VARS);
+    let settings = HttpSettings::from_env().expect("defaults");
+    assert_eq!(settings.max_body_bytes, 1_048_576);
+    assert_eq!(settings.max_concurrent, 64);
+    assert_eq!(settings.request_timeout, Duration::from_secs(120));
+    assert_eq!(settings.session_ttl, Duration::from_secs(300));
+    assert_eq!(settings.jwks_ttl, Duration::from_secs(3600));
+    assert_eq!(settings.jwks_max_stale, Duration::from_secs(86_400));
+    assert!(!settings.allow_insecure && !settings.behind_tls);
 }

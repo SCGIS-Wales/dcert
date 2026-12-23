@@ -1768,19 +1768,19 @@ OIDC tokens are validated against JWKS (JSON Web Key Sets) with automatic key ro
 | `DCERT_MCP_REQUIRED_SCOPES` | Comma-separated required OAuth2 scopes |
 | `DCERT_MCP_REQUIRED_ROLES` | Comma-separated required app roles |
 | `DCERT_MCP_ALLOWED_CLIENTS` | Comma-separated allowed client app IDs |
-| `DCERT_MCP_SESSION_TTL` | Session cache inactivity TTL in seconds (default: 300) |
+| `DCERT_MCP_SESSION_TTL` | Session cache inactivity TTL in seconds (default: 300, range: 1 to 86400) |
 | `DCERT_MCP_AUTH_TOKEN` | Static bearer token of at least 32 characters (lower priority than OIDC). The server refuses to start with a shorter one |
 | `DCERT_MCP_ALLOWED_ORIGINS` | Comma-separated CORS allowlist for HTTP mode. Unset = no cross-origin access (default); `*` allows any origin (not recommended) |
 | `DCERT_MCP_ALLOW_INSECURE` | Set to `1` to allow starting HTTP mode unauthenticated on a non-loopback address (not recommended) |
 | `DCERT_MCP_ALLOWED_HOSTS` | Comma-separated `Host` header allowlist (default: loopback names and the bind address) |
 | `DCERT_MCP_SCOPE_WRITE` / `_READ` / `_<TOOL>` | Scopes or roles required per tool (see above) |
-| `DCERT_MCP_JWKS_TTL` | How long JWKS keys stay cached, in seconds (default: 3600) |
-| `DCERT_MCP_JWKS_MAX_STALE` | Longest a cached key is served past its TTL while the identity provider is unreachable, in seconds (default: 86400) |
+| `DCERT_MCP_JWKS_TTL` | How long JWKS keys stay cached, in seconds (default: 3600, range: 60 to 86400) |
+| `DCERT_MCP_JWKS_MAX_STALE` | Longest a cached key is served past its TTL while the identity provider is unreachable, in seconds (default: 86400, range: 0 to 604800) |
 | `DCERT_MCP_ALLOW_NO_VERIFY` | Set to `1` to let `diagnose_endpoint` disable certificate verification (refused by default) |
 | `DCERT_MCP_BEHIND_TLS` | Set to `1` to confirm TLS terminates in front of a non loopback bind (silences the plaintext bearer warning) |
-| `DCERT_MCP_MAX_CONCURRENT_REQUESTS` | Concurrent in-flight HTTP requests (default: 64) |
-| `DCERT_MCP_REQUEST_TIMEOUT` | Per-request timeout in seconds (default: 120) |
-| `DCERT_MCP_MAX_BODY_BYTES` | Maximum request body size (default: 1048576) |
+| `DCERT_MCP_MAX_CONCURRENT_REQUESTS` | Concurrent in-flight HTTP requests (default: 64, range: 1 to 1024) |
+| `DCERT_MCP_REQUEST_TIMEOUT` | Per-request timeout in seconds (default: 120, range: 1 to 3600) |
+| `DCERT_MCP_MAX_BODY_BYTES` | Maximum request body size (default: 1048576, range: 1024 to 16777216) |
 | `DCERT_MCP_AUTH_FAILURE_LIMIT` | Failed authentications per client address before a 429 is answered (default: 10; `0` disables) |
 | `DCERT_MCP_AUTH_FAILURE_WINDOW` | Window for that limit in seconds (default: 60) |
 | `DCERT_MCP_FILE_ROOT` | Comma separated directories that tool file parameters and file targets are confined to (default: the working directory only). The first root is the working directory of every dcert child process |
@@ -1788,6 +1788,8 @@ OIDC tokens are validated against JWKS (JSON Web Key Sets) with automatic key ro
 | `DCERT_MCP_DENY_PRIVATE_TARGETS` | `1` refuses loopback, RFC 1918, link local (`169.254.0.0/16`, `fe80::/10`), `fc00::/7` and the metadata addresses `169.254.169.254` and `fd00:ec2::254` (default: `1` in HTTP mode, `0` in stdio mode) |
 | `DCERT_MCP_VAULT_ADDR_ALLOWLIST` | Comma separated Vault addresses a tool call may target. The server's own `VAULT_TOKEN` or `~/.vault-token` is used only for these addresses or the server's `VAULT_ADDR`; any other address needs an explicit `vault_token` |
 | `DCERT_MCP_VAULT_ALLOW_SKIP_VERIFY` | Set to `1` to let a tool call disable Vault TLS verification (refused by default) |
+
+An on/off variable accepts `1`, `true`, `yes` or `on`, and `0`, `false`, `no` or `off`, in any case. A value that is not one of these, or a number outside its range, stops the server with a message that names the variable. `DCERT_MCP_DEBUG` is the exception: an invalid value logs a warning and leaves debugging off.
 
 The server also reads a few non-auth environment variables: `DCERT_MCP_MODE` (`stdio`/`http`, alternative to `--mode`), `DCERT_MCP_ADDR` (bind address, alternative to `--addr`), and `DCERT_MCP_DEBUG` (pass `--debug` to the `dcert` subprocess).
 

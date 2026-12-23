@@ -47,7 +47,8 @@ fn json_reply<T: serde::Serialize>(value: &T) -> Result<CallToolResult, rmcp::Er
 /// (`DCERT_MCP_ALLOW_NO_VERIFY=1`). The caller is not the party who should
 /// decide that the server may talk to an unverified peer.
 pub(crate) fn no_verify_allowed() -> bool {
-    std::env::var("DCERT_MCP_ALLOW_NO_VERIFY").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    // `check_tool_flags` refused an invalid value at startup.
+    crate::config::env_flag(crate::config::ALLOW_NO_VERIFY_VAR, false).unwrap_or(false)
 }
 
 /// Exit codes `kb explain` returns that are answers rather than failures.

@@ -200,7 +200,7 @@ pub struct DestinationPolicy {
 
 /// Parse a boolean environment value (`1`, `true`, `yes`, `on`, `0`, `false`,
 /// `no`, `off`, case insensitive).
-fn parse_bool(raw: &str, name: &str) -> Result<bool, String> {
+pub fn parse_bool(raw: &str, name: &str) -> Result<bool, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Ok(true),
         "0" | "false" | "no" | "off" => Ok(false),

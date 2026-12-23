@@ -151,6 +151,94 @@ impl AuthFailureLimitConfig {
     }
 }
 
+/// The variable's value, or `None` when it is unset or blank. A value that is
+/// not UTF-8 is an error rather than a setting that is quietly ignored.
+fn env_value(name: &str) -> Result<Option<String>, String> {
+    match std::env::var(name) {
+        Ok(raw) => Ok(Some(raw.trim().to_string()).filter(|v| !v.is_empty())),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} is not valid UTF-8")),
+    }
+}
+
+/// `1|true|yes|on` and `0|false|no|off`, any case. Unset or empty gives
+/// `default`; anything else is an error naming `name`.
+pub(crate) fn env_flag(name: &str, default: bool) -> Result<bool, String> {
+    env_value(name)?.map_or(Ok(default), |raw| dcert::netpolicy::parse_bool(&raw, name))
+}
+
+/// Unset or empty gives `default`. A value that does not parse or lies
+/// outside `range` is an error naming `name`.
+pub(crate) fn env_number<T>(name: &str, default: T, range: std::ops::RangeInclusive<T>) -> Result<T, String>
+where
+    T: std::str::FromStr + PartialOrd + std::fmt::Display + Copy,
+{
+    let Some(raw) = env_value(name)? else {
+        return Ok(default);
+    };
+    raw.parse::<T>().ok().filter(|v| range.contains(v)).ok_or_else(|| {
+        format!(
+            "{name} must be a whole number between {} and {}, got '{raw}'",
+            range.start(),
+            range.end()
+        )
+    })
+}
+
+/// Lets tool calls disable certificate verification.
+pub(crate) const ALLOW_NO_VERIFY_VAR: &str = "DCERT_MCP_ALLOW_NO_VERIFY";
+/// Lets tool calls disable Vault TLS verification.
+pub(crate) const VAULT_ALLOW_SKIP_VERIFY_VAR: &str = "DCERT_MCP_VAULT_ALLOW_SKIP_VERIFY";
+
+/// Check, at startup and in both modes, the flags that are read again on
+/// every tool call, so a typo is reported to the operator and not to a client.
+pub(crate) fn check_tool_flags() -> Result<(), String> {
+    for name in [ALLOW_NO_VERIFY_VAR, VAULT_ALLOW_SKIP_VERIFY_VAR] {
+        env_flag(name, false).map_err(|e| format!("refusing to start: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Settings of the HTTP transport, read once at startup. A value that cannot
+/// be used stops the server.
+#[derive(Debug, Clone)]
+pub(crate) struct HttpSettings {
+    /// `DCERT_MCP_MAX_BODY_BYTES`: largest request body. MCP requests are
+    /// small; a large one is a mistake or an attempt to exhaust memory.
+    pub(crate) max_body_bytes: usize,
+    /// `DCERT_MCP_MAX_CONCURRENT_REQUESTS`: requests in flight at once.
+    pub(crate) max_concurrent: usize,
+    /// `DCERT_MCP_REQUEST_TIMEOUT`: wall clock limit of one request.
+    pub(crate) request_timeout: Duration,
+    /// `DCERT_MCP_SESSION_TTL`: inactivity limit of a validated token.
+    pub(crate) session_ttl: Duration,
+    /// `DCERT_MCP_JWKS_TTL`: how long fetched JWKS keys stay cached.
+    pub(crate) jwks_ttl: Duration,
+    /// `DCERT_MCP_JWKS_MAX_STALE`: longest a cached key is served past its
+    /// TTL while the identity provider is unreachable.
+    pub(crate) jwks_max_stale: Duration,
+    /// `DCERT_MCP_ALLOW_INSECURE`: no authentication on a non loopback bind.
+    pub(crate) allow_insecure: bool,
+    /// `DCERT_MCP_BEHIND_TLS`: TLS terminates in front of this server.
+    pub(crate) behind_tls: bool,
+}
+
+impl HttpSettings {
+    pub(crate) fn from_env() -> Result<Self, String> {
+        let seconds = |name, default, range| env_number::<u64>(name, default, range).map(Duration::from_secs);
+        Ok(Self {
+            max_body_bytes: env_number("DCERT_MCP_MAX_BODY_BYTES", 1024 * 1024, 1024..=16 * 1024 * 1024)?,
+            max_concurrent: env_number("DCERT_MCP_MAX_CONCURRENT_REQUESTS", 64, 1..=1024)?,
+            request_timeout: seconds("DCERT_MCP_REQUEST_TIMEOUT", 120, 1..=3600)?,
+            session_ttl: seconds("DCERT_MCP_SESSION_TTL", 300, 1..=86_400)?,
+            jwks_ttl: seconds("DCERT_MCP_JWKS_TTL", 3600, 60..=86_400)?,
+            jwks_max_stale: seconds("DCERT_MCP_JWKS_MAX_STALE", 86_400, 0..=604_800)?,
+            allow_insecure: env_flag("DCERT_MCP_ALLOW_INSECURE", false)?,
+            behind_tls: env_flag("DCERT_MCP_BEHIND_TLS", false)?,
+        })
+    }
+}
+
 /// Proxy environment info detected at MCP startup (for diagnostic logging).
 #[derive(Debug)]
 pub(crate) struct McpProxyInfo {
