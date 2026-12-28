@@ -612,16 +612,14 @@ mod tests {
         assert!(!Path::new(&format!("{base}.crt")).exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_pem_files_replaces_a_planted_symlink() {
         let dir = tempfile::TempDir::new().unwrap();
         let victim = dir.path().join("victim");
         fs::write(&victim, "untouched").unwrap();
         let base = dir.path().join("out").to_str().unwrap().to_string();
-        #[cfg(unix)]
         std::os::unix::fs::symlink(&victim, format!("{base}.crt")).unwrap();
-        #[cfg(not(unix))]
-        return;
 
         write_pem_files("CHAIN", None, &base, OnExisting::Replace).unwrap();
         assert_eq!(

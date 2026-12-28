@@ -28,6 +28,7 @@ async def create_csr(
     locality: str | None = None,
     organization: str | None = None,
     organizational_units: list[str] | None = None,
+    overwrite: bool = False,
     state: str | None = None,
     subject_alternative_names: list[str] | None = None,
     session: Session | None = None,
@@ -37,7 +38,8 @@ async def create_csr(
     (default), RSA 2048, ECDSA P-256 (recommended modern), ECDSA P-384, and Ed25519 (modern EdDSA).
     Compliant with CA/B Forum Baseline Requirements, DigiCert, and X9 standards. OU fields can
     encode metadata identifiers (e.g., AppId:my-app-123) for internal PKI. Returns JSON with CSR
-    details, key info, and file paths.
+    details, key info, and file paths. An existing output file is kept and the call fails unless
+    `overwrite` is true.
 
     Args:
         common_name: Common Name (CN) — typically the FQDN (e.g., "api.example.com")
@@ -55,6 +57,7 @@ async def create_csr(
         organizational_units: Organizational Unit(s) (OU) — supports metadata identifiers (e.g.,
             "AppId:my-app-123"). Note: OU is deprecated for publicly-trusted certificates since CA/B
             Forum Ballot SC47v2 (Sep 2022), but remains valid for internal/private PKI.
+        overwrite: Replace output files that already exist (default: false, the call fails)
         state: State or province name (ST)
         subject_alternative_names: Subject Alternative Names in TYPE:VALUE format (e.g.,
             "DNS:www.example.com", "IP:10.0.0.1"). If empty, the CN is automatically added as a DNS
@@ -82,6 +85,7 @@ async def create_csr(
         {
             "encrypt_key": (encrypt_key, False),
             "key_algorithm": (key_algorithm, "rsa-4096"),
+            "overwrite": (overwrite, False),
         },
     )
     return await call_tool("create_csr", arguments, session=session, timeout=timeout)
@@ -385,6 +389,7 @@ async def vault_issue(
     approle_role_id: str | None = None,
     approle_secret_id: str | None = None,
     auth_method: str | None = None,
+    confirm_overwrite: bool = False,
     ip_sans: list[str] | None = None,
     kv_version: int = 1,
     ldap_mount: str | None = None,
@@ -392,6 +397,7 @@ async def vault_issue(
     ldap_username: str | None = None,
     mount: str = "vault_intermediate",
     output: str | None = None,
+    overwrite: bool = False,
     pfx_password: str | None = None,
     role: str | None = None,
     sans: list[str] | None = None,
@@ -407,7 +413,9 @@ async def vault_issue(
     """Issue a new TLS certificate from HashiCorp Vault PKI. Generates a private key and certificate
     signed by the Vault PKI CA. Supports DNS and IP SANs, configurable TTL, PEM or PFX output, and
     optional KV storage. Requires Vault connectivity (vault_addr + authentication). Supports token,
-    LDAP, and AppRole auth methods.
+    LDAP, and AppRole auth methods. An existing output file is kept and the call fails unless
+    `overwrite` is true. An existing secret at the KV path is kept, and nothing is issued, unless
+    `confirm_overwrite` is true.
 
     Args:
         common_name: Common Name (CN) for the certificate (e.g., "api.example.com")
@@ -415,6 +423,8 @@ async def vault_issue(
         approle_role_id: AppRole role_id (required when auth_method is "approle")
         approle_secret_id: AppRole secret_id (required when auth_method is "approle")
         auth_method: Authentication method: "token" (default), "ldap", or "approle"
+        confirm_overwrite: Replace the secret that already exists at the KV path (default: false,
+            the call fails and no certificate is issued)
         ip_sans: IP Subject Alternative Names (e.g., ["10.0.0.1", "192.168.1.1"])
         kv_version: Vault KV version (1 or 2) for --store-path
         ldap_mount: LDAP auth mount point (default: "ldap")
@@ -422,6 +432,7 @@ async def vault_issue(
         ldap_username: LDAP username (required when auth_method is "ldap")
         mount: Vault PKI mount point (default: "vault_intermediate")
         output: Output file base name (without extension). Defaults to sanitised CN.
+        overwrite: Replace output files that already exist (default: false, the call fails)
         pfx_password: PFX password — if provided, output is PKCS12/PFX instead of PEM
         role: Vault PKI role name. If omitted, dcert infers from token policies.
         sans: Subject Alternative Names (e.g., ["DNS:*.example.com", "DNS:api.example.com"])
@@ -464,8 +475,10 @@ async def vault_issue(
             "vault_token": vault_token,
         },
         {
+            "confirm_overwrite": (confirm_overwrite, False),
             "kv_version": (kv_version, 1),
             "mount": (mount, "vault_intermediate"),
+            "overwrite": (overwrite, False),
             "ttl": (ttl, "8760h"),
         },
     )
@@ -484,6 +497,7 @@ async def vault_list(
     ldap_password: str | None = None,
     ldap_username: str | None = None,
     mount: str = "vault_intermediate",
+    overwrite: bool = False,
     show_details: bool = False,
     skip_verify: bool | None = None,
     valid_only: bool = False,
@@ -496,7 +510,7 @@ async def vault_list(
     """List all certificates issued by HashiCorp Vault PKI with optional filtering by expired/valid
     status. Supports export to JSON, CSV, or XLSX files. Returns serial numbers, common names,
     expiry dates, and status. Requires Vault connectivity. Supports token, LDAP, and AppRole auth
-    methods.
+    methods. An existing export file is kept and the call fails unless `overwrite` is true.
 
     Args:
         approle_mount: AppRole auth mount point (default: "approle")
@@ -509,6 +523,7 @@ async def vault_list(
         ldap_password: LDAP password (required when auth_method is "ldap")
         ldap_username: LDAP username (required when auth_method is "ldap")
         mount: Vault PKI mount point
+        overwrite: Replace an export file that already exists (default: false, the call fails)
         show_details: Fetch and display details for each certificate (slower for large lists)
         skip_verify: Skip TLS certificate verification for Vault (insecure). Also reads
             VAULT_SKIP_VERIFY env var from the MCP server environment.
@@ -543,6 +558,7 @@ async def vault_list(
         {
             "expired_only": (expired_only, False),
             "mount": (mount, "vault_intermediate"),
+            "overwrite": (overwrite, False),
             "show_details": (show_details, False),
             "valid_only": (valid_only, False),
         },
@@ -558,6 +574,7 @@ async def vault_renew(
     approle_secret_id: str | None = None,
     auth_method: str | None = None,
     cert_key: str = "cert",
+    confirm_overwrite: bool = False,
     ip_sans: list[str] | None = None,
     key_key: str = "key",
     kv_version: int = 1,
@@ -578,7 +595,8 @@ async def vault_renew(
     """Renew a TLS certificate stored in HashiCorp Vault KV by re-issuing from Vault PKI. Reads the
     existing cert to preserve CN and SANs, issues a new cert with a fresh TTL, and updates the KV
     secret. Optionally override SANs. Requires Vault connectivity. Supports token, LDAP, and AppRole
-    auth methods.
+    auth methods. A renewal replaces the stored certificate and key, so it needs `confirm_overwrite:
+    true`; without it nothing is issued.
 
     Args:
         path: Vault KV path containing the existing certificate to renew
@@ -587,6 +605,8 @@ async def vault_renew(
         approle_secret_id: AppRole secret_id (required when auth_method is "approle")
         auth_method: Authentication method: "token" (default), "ldap", or "approle"
         cert_key: Key name for the certificate in Vault KV
+        confirm_overwrite: Replace the stored certificate and key, which a renewal always does
+            (default: false, the call fails and no certificate is issued)
         ip_sans: Additional IP Subject Alternative Names
         key_key: Key name for the private key in Vault KV
         kv_version: Vault KV version (1 or 2)
@@ -632,6 +652,7 @@ async def vault_renew(
         },
         {
             "cert_key": (cert_key, "cert"),
+            "confirm_overwrite": (confirm_overwrite, False),
             "key_key": (key_key, "key"),
             "kv_version": (kv_version, 1),
             "mount": (mount, "vault_intermediate"),
@@ -661,8 +682,8 @@ async def vault_revoke(
     timeout: float | None = None,
 ) -> ToolResponse:
     """Revoke a TLS certificate in HashiCorp Vault PKI. Specify either the serial number (hex) or a
-    PEM certificate file path. The certificate is added to the CRL. Requires Vault connectivity.
-    Supports token, LDAP, and AppRole auth methods.
+    PEM certificate file path. The certificate is added to the CRL, which cannot be undone. Requires
+    Vault connectivity. Supports token, LDAP, and AppRole auth methods.
 
     Args:
         approle_mount: AppRole auth mount point (default: "approle")
@@ -720,6 +741,7 @@ async def vault_sign(
     approle_secret_id: str | None = None,
     auth_method: str | None = None,
     common_name: str | None = None,
+    confirm_overwrite: bool = False,
     ip_sans: list[str] | None = None,
     kv_version: int = 1,
     ldap_mount: str | None = None,
@@ -727,6 +749,7 @@ async def vault_sign(
     ldap_username: str | None = None,
     mount: str = "vault_intermediate",
     output: str | None = None,
+    overwrite: bool = False,
     role: str | None = None,
     sans: list[str] | None = None,
     skip_verify: bool | None = None,
@@ -741,7 +764,9 @@ async def vault_sign(
     """Sign a Certificate Signing Request (CSR) using HashiCorp Vault PKI. Takes a PEM-encoded CSR
     file and returns a signed certificate with the full CA chain. Supports CN override, SANs, and
     optional KV storage. Requires Vault connectivity. Supports token, LDAP, and AppRole auth
-    methods.
+    methods. An existing output file is kept and the call fails unless `overwrite` is true. An
+    existing secret at the KV path is kept, and nothing is issued, unless `confirm_overwrite` is
+    true.
 
     Args:
         csr_file: Path to CSR PEM file to sign
@@ -750,6 +775,8 @@ async def vault_sign(
         approle_secret_id: AppRole secret_id (required when auth_method is "approle")
         auth_method: Authentication method: "token" (default), "ldap", or "approle"
         common_name: Common Name override (defaults to CN from CSR)
+        confirm_overwrite: Replace the secret that already exists at the KV path (default: false,
+            the call fails and no certificate is issued)
         ip_sans: IP Subject Alternative Names
         kv_version: Vault KV version (1 or 2) for --store-path
         ldap_mount: LDAP auth mount point (default: "ldap")
@@ -757,6 +784,7 @@ async def vault_sign(
         ldap_username: LDAP username (required when auth_method is "ldap")
         mount: Vault PKI mount point
         output: Output file base name
+        overwrite: Replace output files that already exist (default: false, the call fails)
         role: Vault PKI role name
         sans: Subject Alternative Names
         skip_verify: Skip TLS certificate verification for Vault (insecure). Also reads
@@ -798,8 +826,10 @@ async def vault_sign(
             "vault_token": vault_token,
         },
         {
+            "confirm_overwrite": (confirm_overwrite, False),
             "kv_version": (kv_version, 1),
             "mount": (mount, "vault_intermediate"),
+            "overwrite": (overwrite, False),
             "ttl": (ttl, "8760h"),
         },
     )
@@ -816,6 +846,7 @@ async def vault_store(
     approle_secret_id: str | None = None,
     auth_method: str | None = None,
     cert_key: str = "cert",
+    confirm_overwrite: bool = False,
     key_key: str = "key",
     kv_version: int = 1,
     ldap_mount: str | None = None,
@@ -830,7 +861,8 @@ async def vault_store(
 ) -> ToolResponse:
     """Store a local PEM certificate and private key in HashiCorp Vault KV secret store. Supports KV
     v1 and v2. Configurable key names for the certificate and private key within the secret.
-    Requires Vault connectivity. Supports token, LDAP, and AppRole auth methods.
+    Requires Vault connectivity. Supports token, LDAP, and AppRole auth methods. An existing secret
+    is kept and the call fails unless `confirm_overwrite` is true.
 
     Args:
         cert_file: Local PEM certificate file to store
@@ -841,6 +873,8 @@ async def vault_store(
         approle_secret_id: AppRole secret_id (required when auth_method is "approle")
         auth_method: Authentication method: "token" (default), "ldap", or "approle"
         cert_key: Key name for the certificate in Vault KV
+        confirm_overwrite: Replace the secret that already exists at the KV path (default: false,
+            the call fails)
         key_key: Key name for the private key in Vault KV
         kv_version: Vault KV version (1 or 2)
         ldap_mount: LDAP auth mount point (default: "ldap")
@@ -880,6 +914,7 @@ async def vault_store(
         },
         {
             "cert_key": (cert_key, "cert"),
+            "confirm_overwrite": (confirm_overwrite, False),
             "key_key": (key_key, "key"),
             "kv_version": (kv_version, 1),
         },

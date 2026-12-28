@@ -401,7 +401,7 @@ With `--format json` every pass is one line on stdout:
 
 ## Exit codes and failure records
 
-The codes are in the [README](../../../../README.md#exit-codes). With several targets, or several problems, the highest code wins. `--watch` ends with the code of its last pass.
+The codes are in the [README](../../README.md#exit-codes). With several targets, or several problems, the highest code wins. `--watch` ends with the code of its last pass.
 
 A target that fails outright (exit code 2) still has a record. With `--format json` or `yaml`, dcert prints it on stdout and writes nothing to stderr; pretty output keeps the `Error:` line and its detail block on stderr. Several targets give one document keyed by target, with a failure record in place of the certificates:
 

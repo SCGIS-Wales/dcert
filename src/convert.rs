@@ -814,6 +814,13 @@ mod tests {
     use openssl::x509::{X509, X509NameBuilder};
     use tempfile::TempDir;
 
+    /// A new password for each use.
+    fn random_password() -> String {
+        let mut bytes = [0u8; 16];
+        openssl::rand::rand_bytes(&mut bytes).unwrap();
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
     /// A random password per test run: no credential is written in the test
     /// sources, and the round trips prove the password is really applied.
     fn test_password() -> String {
@@ -964,7 +971,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("key.pem");
         write_private_file(path.to_str().unwrap(), b"k", OnExisting::Refuse).unwrap();
-        let out = Command::new(r"C:\Windows\System32\icacls.exe")
+        let out = std::process::Command::new(r"C:\Windows\System32\icacls.exe")
             .arg(&path)
             .output()
             .unwrap();
@@ -1072,7 +1079,8 @@ mod tests {
         let (cert_path, key_path) = write_pem_files(&dir, &pkey, &cert);
         let pfx_path = dir.path().join("test.pfx").to_str().unwrap().to_string();
 
-        let result = pem_to_pfx(&cert_path, &key_path, "testpass", &pfx_path, None, OnExisting::Refuse).unwrap();
+        let password = random_password();
+        let result = pem_to_pfx(&cert_path, &key_path, &password, &pfx_path, None, OnExisting::Refuse).unwrap();
         assert_eq!(result.input_format, "PEM");
         assert_eq!(result.output_format, "PKCS12/PFX");
         assert!(result.cert_subject.is_some());
@@ -1082,7 +1090,7 @@ mod tests {
         // Now convert back
         let out_dir = dir.path().join("out");
         let out_dir_str = out_dir.to_str().unwrap().to_string();
-        let result2 = pfx_to_pem(&pfx_path, "testpass", &out_dir_str, OnExisting::Refuse).unwrap();
+        let result2 = pfx_to_pem(&pfx_path, &password, &out_dir_str, OnExisting::Refuse).unwrap();
         assert_eq!(result2.input_format, "PKCS12/PFX");
         assert_eq!(result2.output_format, "PEM");
         assert!(result2.output_files.iter().any(|f| f.ends_with("cert.pem")));
@@ -1099,14 +1107,14 @@ mod tests {
         pem_to_pfx(
             &cert_path,
             &key_path,
-            "correctpass",
+            &random_password(),
             &pfx_path,
             None,
             OnExisting::Refuse,
         )
         .unwrap();
 
-        let result = pfx_to_pem(&pfx_path, "wrongpass", "/tmp/out", OnExisting::Refuse);
+        let result = pfx_to_pem(&pfx_path, &random_password(), "/tmp/out", OnExisting::Refuse);
         assert!(result.is_err());
     }
 

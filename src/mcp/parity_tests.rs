@@ -183,7 +183,9 @@ fn every_probe_tool_property_maps_to_a_flag_the_cli_accepts() {
     check_tool::<DiagnoseEndpointParams>(&mut sent);
     check_tool::<ValidateCertificateParams>(&mut sent);
 
-    let cmd = Cli::command();
+    let mut cmd = Cli::command();
+    // Give the subcommands the global options too.
+    cmd.build();
     let check = cmd.find_subcommand("check").expect("check subcommand");
     let missing: Vec<String> = check
         .get_arguments()
