@@ -4,6 +4,10 @@
 //! probing, trust classification, Vault access and diagnostics live in one
 //! place instead of being duplicated per binary.
 
+// First, so its output macros are in scope in every module below.
+#[macro_use]
+pub mod term;
+
 pub mod cert;
 pub mod ciphers;
 pub mod cli;

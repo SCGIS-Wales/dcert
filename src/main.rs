@@ -1,31 +1,32 @@
 use anyhow::{Context, Result};
-use clap::CommandFactory;
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 use colored::*;
-use dcert::{cert, cli, convert, csr, diagnose, kbref, output, tlsopts, trust, vault};
+use dcert::convert::OnExisting;
+use dcert::{cert, cli, convert, csr, diagnose, kbref, output, term, tlsopts, trust};
+use dcert::{errln, outln, warnln};
+use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
+mod vaultcmd;
 mod watch;
 
-use cli::{CheckArgs, Cli, Command, HttpMethod, KNOWN_SUBCOMMANDS, OutputFormat, exit_code};
+use cli::{CheckArgs, Cli, Command, HttpMethod, OutputFormat, exit_code};
 use dcert::fileio::{read_capped, read_capped_string};
 use dcert::limits::MAX_INPUT_FILE_BYTES;
 use dcert::tls::ClientIdentity;
-use output::{
-    StructuredOutput, check_expiry_warnings, export_pem_chain, export_pem_text, output_results, print_diff,
-    print_structured,
-};
+use output::{StructuredOutput, export_pem_chain, export_pem_text, output_results, print_diff, print_structured};
 use tlsopts::ProbeOptions;
 use watch::{
-    CheckContext, CheckPass, TargetDocument, print_diagnose_output_pretty, register_sigint_handler, run_once, run_watch,
+    CheckContext, CheckPass, TargetDocument, final_exit_code, print_diagnose_output_pretty, register_sigint_handler,
+    run_once, run_watch,
 };
 
 /// Warn when a secret was supplied on the command line rather than through
 /// its environment variable, since argv is visible to every local user.
 fn warn_secret_on_argv(flag: &str, env_var: &str, provided: bool) {
     if provided && std::env::var_os(env_var).is_none() {
-        eprintln!(
+        warnln!(
             "{} {}",
             "WARNING:".yellow().bold(),
             format!("Secret passed via {flag} is visible in process listings. Set {env_var} instead.").yellow()
@@ -38,9 +39,14 @@ fn run_check(args: CheckArgs) -> Result<i32> {
 }
 
 fn run_check_with_stdin(mut args: CheckArgs, pre_read_stdin: Option<String>) -> Result<i32> {
+    if args.schema {
+        outln!("{}", serde_json::to_string_pretty(&output::check_schema())?);
+        return Ok(exit_code::SUCCESS);
+    }
+
     // Warn prominently when certificate verification is disabled
     if args.connection.no_verify {
-        eprintln!(
+        warnln!(
             "{} {}",
             "WARNING:".yellow().bold(),
             "TLS certificate verification is disabled (--no-verify). Connection is NOT secure.".yellow()
@@ -143,6 +149,11 @@ fn run_check_with_stdin(mut args: CheckArgs, pre_read_stdin: Option<String>) -> 
         return Err(anyhow::anyhow!("No targets specified"));
     }
 
+    // An export that cannot be written stops the run before any probe.
+    if let Some(path) = args.export_pem.as_deref().filter(|p| *p != "-") {
+        convert::check_output_path(Path::new(path), OnExisting::from_force(args.force))?;
+    }
+
     // Validate diff mode
     if args.diff && targets.len() != 2 {
         return Err(anyhow::anyhow!("--diff requires exactly 2 targets"));
@@ -181,8 +192,7 @@ fn run_check_with_stdin(mut args: CheckArgs, pre_read_stdin: Option<String>) -> 
 
     // Watch mode
     if let Some(interval) = args.watch {
-        run_watch(&ctx, &targets, interval)?;
-        return Ok(0);
+        return run_watch(&ctx, &targets, interval);
     }
 
     // Normal (non-watch) mode
@@ -222,7 +232,7 @@ fn run_check_with_stdin(mut args: CheckArgs, pre_read_stdin: Option<String>) -> 
     if args.export_pem.as_deref() == Some("-") {
         match all_results.as_mut_slice() {
             [only] => only.pem_export = export_pem_text(&only.pem_data, args.exclude_expired)?,
-            _ => eprintln!("Warning: --export-pem only supported for a single target"),
+            _ => warnln!("Warning: --export-pem only supported for a single target"),
         }
     }
 
@@ -250,58 +260,27 @@ fn run_check_with_stdin(mut args: CheckArgs, pre_read_stdin: Option<String>) -> 
         }
     }
 
-    // Check for expired certificates
-    for result in &all_results {
-        if result.infos.iter().any(|c| c.is_expired) && exit_code < exit_code::CERT_EXPIRED {
-            exit_code = exit_code::CERT_EXPIRED;
-        }
-        // Check for revoked certificates
-        if result
-            .infos
-            .iter()
-            .any(|c| c.revocation_status.as_deref() == Some("revoked"))
-            && exit_code < exit_code::CERT_REVOKED
-        {
-            exit_code = exit_code::CERT_REVOKED;
-        }
-        // A revocation check that could not complete is not a clean result.
-        if result
-            .infos
-            .iter()
-            .any(|c| c.revocation_status.as_deref().is_some_and(|s| s.starts_with("error")))
-            && exit_code < exit_code::REVOCATION_CHECK_FAILED
-        {
-            exit_code = exit_code::REVOCATION_CHECK_FAILED;
-        }
-    }
-
-    // Check expiry warnings (overrides lower exit codes)
-    if let Some(warn_days) = args.expiry_warn {
-        for result in &all_results {
-            if multi_target {
-                eprintln!("--- Expiry check: {} ---", result.target);
-            }
-            let warn_code = check_expiry_warnings(&result.infos, warn_days);
-            if warn_code > 0 && exit_code < exit_code::EXPIRY_WARNING {
-                exit_code = exit_code::EXPIRY_WARNING;
-            }
-        }
-    }
+    exit_code = final_exit_code(&args, &all_results, exit_code);
 
     // Export PEM
     if let Some(ref export_path) = args.export_pem
         && export_path != "-"
     {
         if all_results.len() == 1 {
-            export_pem_chain(&all_results[0].pem_data, export_path, args.exclude_expired)?;
+            export_pem_chain(
+                &all_results[0].pem_data,
+                export_path,
+                args.exclude_expired,
+                OnExisting::from_force(args.force),
+            )?;
         } else {
-            eprintln!("Warning: --export-pem only supported for a single target");
+            warnln!("Warning: --export-pem only supported for a single target");
         }
     }
 
     // Check for empty results
     if all_results.iter().all(|r| r.infos.is_empty()) && exit_code < exit_code::ERROR {
-        eprintln!("{}", "No valid certificates found in the input".red());
+        errln!("{}", "No valid certificates found in the input".red());
         return Ok(exit_code::ERROR);
     }
 
@@ -346,8 +325,9 @@ fn run_convert(args: cli::ConvertArgs) -> Result<i32> {
             input,
             password,
             output_dir,
+            force,
         } => {
-            let result = convert::pfx_to_pem(&input, &password, &output_dir)?;
+            let result = convert::pfx_to_pem(&input, &password, &output_dir, OnExisting::from_force(force))?;
             output::render_convert_result(&result, format)?;
             Ok(exit_code::SUCCESS)
         }
@@ -357,8 +337,16 @@ fn run_convert(args: cli::ConvertArgs) -> Result<i32> {
             output,
             password,
             ca,
+            force,
         } => {
-            let result = convert::pem_to_pfx(&cert, &key, &password, &output, ca.as_deref())?;
+            let result = convert::pem_to_pfx(
+                &cert,
+                &key,
+                &password,
+                &output,
+                ca.as_deref(),
+                OnExisting::from_force(force),
+            )?;
             output::render_convert_result(&result, format)?;
             Ok(exit_code::SUCCESS)
         }
@@ -369,11 +357,13 @@ fn run_convert(args: cli::ConvertArgs) -> Result<i32> {
             password,
             alias,
             explain,
+            force,
         } => {
             if explain && matches!(format, OutputFormat::Pretty) {
-                eprintln!("{KEYSTORE_EXPLAIN}");
+                errln!("{KEYSTORE_EXPLAIN}");
             }
-            let result = convert::create_keystore(&cert, &key, &password, &output, &alias)?;
+            let result =
+                convert::create_keystore(&cert, &key, &password, &output, &alias, OnExisting::from_force(force))?;
             output::render_convert_result(&result, format)?;
             Ok(exit_code::SUCCESS)
         }
@@ -383,11 +373,13 @@ fn run_convert(args: cli::ConvertArgs) -> Result<i32> {
             password,
             allow_non_ca,
             explain,
+            force,
         } => {
             if explain && matches!(format, OutputFormat::Pretty) {
-                eprintln!("{TRUSTSTORE_EXPLAIN}");
+                errln!("{TRUSTSTORE_EXPLAIN}");
             }
-            let result = convert::create_truststore(&certs, &password, &output, allow_non_ca)?;
+            let result =
+                convert::create_truststore(&certs, &password, &output, allow_non_ca, OnExisting::from_force(force))?;
             output::render_convert_result(&result, format)?;
             Ok(exit_code::SUCCESS)
         }
@@ -452,24 +444,24 @@ fn discover_cert_key_pairs(dir: &str) -> Result<Vec<(String, String)>> {
 
 fn print_single_result(result: &cert::KeyMatchResult, cert_path: Option<&str>, key_path: Option<&str>) {
     if let (Some(cert), Some(key)) = (cert_path, key_path) {
-        println!("  Cert file      : {cert}");
-        println!("  Key file       : {key}");
+        outln!("  Cert file      : {cert}");
+        outln!("  Key file       : {key}");
     }
     if result.matches {
-        println!("{}", "  Key matches certificate".green().bold());
+        outln!("{}", "  Key matches certificate".green().bold());
     } else {
-        println!("{}", "  Key does NOT match certificate".red().bold());
+        outln!("{}", "  Key does NOT match certificate".red().bold());
     }
-    println!("  Key type       : {}", result.key_type);
-    println!("  Key size       : {} bits", result.key_size_bits);
-    println!(
+    outln!("  Key type       : {}", result.key_type);
+    outln!("  Key size       : {} bits", result.key_size_bits);
+    outln!(
         "  Cert subject   : {}",
         dcert::debug::display_safe(&result.cert_subject)
     );
-    println!("  Cert key algo  : {}", result.cert_public_key_algorithm);
-    println!("  Cert key size  : {} bits", result.cert_public_key_size_bits);
+    outln!("  Cert key algo  : {}", result.cert_public_key_algorithm);
+    outln!("  Cert key size  : {} bits", result.cert_public_key_size_bits);
     if !result.details.is_empty() {
-        println!("  Details        : {}", result.details);
+        outln!("  Details        : {}", result.details);
     }
 }
 
@@ -481,7 +473,7 @@ fn run_verify_key(args: cli::VerifyKeyArgs) -> Result<i32> {
         ));
     }
     if args.connection.no_verify {
-        eprintln!(
+        warnln!(
             "{} {}",
             "WARNING:".yellow().bold(),
             "TLS certificate verification is disabled (--no-verify). Connection is NOT secure.".yellow()
@@ -519,7 +511,7 @@ fn run_verify_key(args: cli::VerifyKeyArgs) -> Result<i32> {
         ));
     }
 
-    eprintln!("Found {} cert/key pair(s) in '{}'", pairs.len(), args.dir);
+    errln!("Found {} cert/key pair(s) in '{}'", pairs.len(), args.dir);
 
     /// One discovered pair's result, with the files it came from.
     #[derive(serde::Serialize)]
@@ -546,7 +538,13 @@ fn run_verify_key(args: cli::VerifyKeyArgs) -> Result<i32> {
                 });
             }
             Err(e) => {
-                eprintln!("{} {} + {}: {}", "Error:".red().bold(), cert_path, key_path, e);
+                errln!(
+                    "{} {} + {}: {}",
+                    "Error:".red().bold(),
+                    cert_path,
+                    key_path,
+                    format_args!("{e:#}")
+                );
                 if exit_code < exit_code::ERROR {
                     exit_code = exit_code::ERROR;
                 }
@@ -557,7 +555,7 @@ fn run_verify_key(args: cli::VerifyKeyArgs) -> Result<i32> {
     print_structured(args.format, &all_results, || {
         for pair in &all_results {
             if pairs.len() > 1 {
-                println!("---");
+                outln!("---");
             }
             print_single_result(&pair.result, Some(pair.cert_file), Some(pair.key_file));
         }
@@ -627,7 +625,7 @@ fn run_csr_create(args: cli::CsrCreateArgs) -> Result<i32> {
 
     // Warn about OU deprecation for public CAs
     if !opts.subject.organizational_units.is_empty() {
-        eprintln!(
+        warnln!(
             "{} {}",
             "NOTE:".cyan().bold(),
             "OU fields are deprecated for publicly-trusted certificates (CA/B Forum, Sep 2022). \
@@ -642,23 +640,23 @@ fn run_csr_create(args: cli::CsrCreateArgs) -> Result<i32> {
         opts.encrypt_key && opts.key_password.is_some(),
     );
 
-    let result = csr::create_csr(&opts, &csr_path, &key_path)?;
+    let result = csr::create_csr(&opts, &csr_path, &key_path, OnExisting::from_force(args.force))?;
 
     print_structured(args.format, &result, || {
-        println!("{}", "CSR created successfully".green().bold());
-        println!("  CSR file          : {}", result.csr_file);
-        println!("  Key file          : {}", result.key_file);
-        println!("  Key algorithm     : {}", result.key_algorithm);
-        println!("  Key size          : {} bits", result.key_size_bits);
-        println!("  Signature algo    : {}", result.signature_algorithm);
-        println!("  Subject           : {}", dcert::debug::display_safe(&result.subject));
+        outln!("{}", "CSR created successfully".green().bold());
+        outln!("  CSR file          : {}", result.csr_file);
+        outln!("  Key file          : {}", result.key_file);
+        outln!("  Key algorithm     : {}", result.key_algorithm);
+        outln!("  Key size          : {} bits", result.key_size_bits);
+        outln!("  Signature algo    : {}", result.signature_algorithm);
+        outln!("  Subject           : {}", dcert::debug::display_safe(&result.subject));
         if !result.sans.is_empty() {
-            println!(
+            outln!(
                 "  SANs              : {}",
                 dcert::debug::display_safe_list(&result.sans)
             );
         }
-        println!(
+        outln!(
             "  Key encrypted     : {}",
             if result.key_encrypted { "yes" } else { "no" }
         );
@@ -679,7 +677,7 @@ fn run_csr_validate(args: cli::CsrValidateArgs) -> Result<i32> {
     }
 
     if args.warnings_as_errors && result.findings.iter().any(|f| f.severity == csr::Severity::Warning) {
-        eprintln!(
+        warnln!(
             "{} {}",
             "WARNING:".yellow().bold(),
             "Strict mode: warnings treated as errors".yellow()
@@ -691,10 +689,10 @@ fn run_csr_validate(args: cli::CsrValidateArgs) -> Result<i32> {
 }
 
 fn print_csr_validation_pretty(result: &csr::CsrValidationResult) {
-    println!("{}", "=== CSR Validation Report ===".bold());
-    println!();
+    outln!("{}", "=== CSR Validation Report ===".bold());
+    outln!();
 
-    println!("{}", "Subject:".bold());
+    outln!("{}", "Subject:".bold());
     let subject = &result.subject;
     let rows: [(&str, Option<&str>); 6] = [
         ("Common Name   ", subject.common_name.as_deref()),
@@ -706,328 +704,78 @@ fn print_csr_validation_pretty(result: &csr::CsrValidationResult) {
     ];
     for (label, value) in rows {
         if let Some(v) = value {
-            println!("  {label} : {}", dcert::debug::display_safe(v));
+            outln!("  {label} : {}", dcert::debug::display_safe(v));
         }
     }
     for ou in &subject.organizational_units {
-        println!("  Org Unit       : {}", dcert::debug::display_safe(ou));
+        outln!("  Org Unit       : {}", dcert::debug::display_safe(ou));
     }
-    println!();
+    outln!();
 
-    println!("{}", "Public Key:".bold());
-    println!("  Algorithm      : {}", result.public_key_algorithm);
-    println!("  Size           : {} bits", result.public_key_size_bits);
-    println!("  Signature algo : {}", result.signature_algorithm);
-    println!();
+    outln!("{}", "Public Key:".bold());
+    outln!("  Algorithm      : {}", result.public_key_algorithm);
+    outln!("  Size           : {} bits", result.public_key_size_bits);
+    outln!("  Signature algo : {}", result.signature_algorithm);
+    outln!();
 
     if !result.subject_alternative_names.is_empty() {
-        println!("{}", "Subject Alternative Names:".bold());
+        outln!("{}", "Subject Alternative Names:".bold());
         for san in &result.subject_alternative_names {
-            println!("  {}", dcert::debug::display_safe(san));
+            outln!("  {}", dcert::debug::display_safe(san));
         }
-        println!();
+        outln!();
     }
 
-    println!("{}", "Compliance Findings:".bold());
+    outln!("{}", "Compliance Findings:".bold());
     output::print_findings(&result.findings, "  ");
-    println!();
+    outln!();
 
     if result.compliant {
-        println!("{}", "Result: COMPLIANT".green().bold());
+        outln!("{}", "Result: COMPLIANT".green().bold());
     } else {
-        println!("{}", "Result: NON-COMPLIANT".red().bold());
+        outln!("{}", "Result: NON-COMPLIANT".red().bold());
     }
 }
 
-fn run_vault(args: cli::VaultArgs) -> Result<i32> {
-    warn_secret_on_argv("--ldap-password", "DCERT_LDAP_PASSWORD", args.ldap_password.is_some());
-    warn_secret_on_argv(
-        "--approle-secret-id",
-        "DCERT_APPROLE_SECRET_ID",
-        args.approle_secret_id.is_some(),
-    );
-    let pfx_on_argv = match &args.mode {
-        cli::VaultMode::Issue(a) => a.pfx_password.is_some(),
-        cli::VaultMode::Sign(a) => a.pfx_password.is_some(),
-        _ => false,
-    };
-    warn_secret_on_argv("--pfx-password", "DCERT_CERT_PASSWORD", pfx_on_argv);
-
-    // Discover Vault token and address
-    let addr = vault::vault_addr()?;
-    let auth_method: vault::VaultAuthMethod = args.auth_method.parse()?;
-    let tls = vault::VaultTlsSettings::resolve(args.vault_cacert.as_deref(), args.skip_verify);
-    let token = match auth_method {
-        vault::VaultAuthMethod::Ldap | vault::VaultAuthMethod::AppRole => vault::vault_authenticate(
-            &addr,
-            auth_method,
-            &vault::VaultLogin {
-                ldap_username: args.ldap_username.as_deref(),
-                ldap_password: args.ldap_password.as_deref(),
-                ldap_mount: &args.ldap_mount,
-                approle_role_id: args.approle_role_id.as_deref(),
-                approle_secret_id: args.approle_secret_id.as_deref(),
-                approle_mount: &args.approle_mount,
-            },
-            &tls,
-        )?,
-        vault::VaultAuthMethod::Token => zeroize::Zeroizing::new(vault::discover_vault_token()?),
-    };
-
-    let config = vault::VaultClientConfig {
-        cacert: args.vault_cacert.clone(),
-        skip_verify: args.skip_verify,
-        debug: args.debug,
-    };
-
-    let client = vault::VaultClient::new(&addr, &token, &config)?;
-
-    let token_source = match auth_method {
-        vault::VaultAuthMethod::Token => vault::TokenSource::infer(&token),
-        method => vault::TokenSource::Login(method),
-    };
-    vault::print_vault_connectivity_from(&client, &addr, &token, token_source);
-
-    match args.mode {
-        cli::VaultMode::Issue(args) => run_vault_issue(&client, *args),
-        cli::VaultMode::Sign(args) => run_vault_sign(&client, args),
-        cli::VaultMode::Revoke(args) => run_vault_revoke(&client, args),
-        cli::VaultMode::List(args) => run_vault_list(&client, args),
-        cli::VaultMode::Store(args) => run_vault_store(&client, args),
-        cli::VaultMode::Validate(args) => run_vault_validate(&client, args),
-        cli::VaultMode::Renew(args) => run_vault_renew(&client, args),
+/// Parse the command line, with `check` filled in where it was left out.
+/// A usage error, `--help` and `--version` end the process here.
+fn parse_args(args: Vec<OsString>) -> Cli {
+    let lone_word = cli::first_argument(&args)
+        .and_then(|at| args[at].to_str())
+        .filter(|a| cli::looks_like_hostname(a))
+        .map(str::to_string);
+    // clap prints its errors before the parsed `--color` is known.
+    let no_colour = args
+        .windows(2)
+        .any(|w| w[0] == "--color=never" || (w[0] == "--color" && w[1] == "never"));
+    let mut command = Cli::command();
+    if no_colour {
+        command = command.color(clap::ColorChoice::Never);
     }
-}
-
-fn run_vault_issue(client: &vault::VaultClient, args: cli::VaultIssueArgs) -> Result<i32> {
-    let kv_version = args.kv_version;
-    let wizard = if let Some(cn) = args.cn {
-        let role = vault::resolve_role(client, args.role)?;
-        let output = args.output.unwrap_or_else(|| vault::sanitise_cn(&cn));
-        vault::IssueWizardResult {
-            mount: args.mount,
-            role,
-            cn,
-            sans: args.san,
-            ip_sans: args.ip_san,
-            ttl: args.ttl,
-            pfx_password: args.pfx_password,
-            output,
-            store_path: args.store_path,
-        }
-    } else {
-        vault::interactive_issue(client)?
-    };
-    let vault::IssueWizardResult {
-        mount,
-        role,
-        cn,
-        sans,
-        ip_sans,
-        ttl,
-        pfx_password,
-        output: output_base,
-        store_path,
-    } = wizard;
-
-    let data = vault::issue_certificate(client, &mount, &role, &cn, &sans, &ip_sans, &ttl)?;
-
-    vault::finish_issued_cert(
-        client,
-        &data,
-        &vault::IssuedOutput {
-            mount: &mount,
-            output_base: &output_base,
-            pfx_password: pfx_password.as_deref(),
-            store_path: store_path.as_deref(),
-            kv_version,
-        },
-    )?;
-
-    Ok(exit_code::SUCCESS)
-}
-
-fn run_vault_sign(client: &vault::VaultClient, args: cli::VaultSignArgs) -> Result<i32> {
-    let kv_version = args.kv_version;
-    let (wizard, ip_sans) = if let Some(csr_file) = args.csr_file {
-        let role = vault::resolve_role(client, args.role)?;
-        let output = args.output.unwrap_or_else(|| "signed-cert".to_string());
-        (
-            vault::SignWizardResult {
-                mount: args.mount,
-                role,
-                csr_file,
-                cn_override: args.cn,
-                sans: args.san,
-                ttl: args.ttl,
-                pfx_password: args.pfx_password,
-                output,
-                store_path: args.store_path,
-            },
-            args.ip_san,
-        )
-    } else {
-        (vault::interactive_sign(client)?, Vec::new())
-    };
-    let vault::SignWizardResult {
-        mount,
-        role,
-        csr_file,
-        cn_override,
-        sans,
-        ttl,
-        pfx_password,
-        output: output_base,
-        store_path,
-    } = wizard;
-
-    let csr_pem = std::fs::read_to_string(&csr_file).with_context(|| format!("Failed to read CSR file: {csr_file}"))?;
-
-    let data = vault::sign_csr(
-        client,
-        &vault::SignRequest {
-            mount: &mount,
-            role: &role,
-            csr_pem: &csr_pem,
-            common_name: cn_override.as_deref(),
-            alt_names: &sans,
-            ip_sans: &ip_sans,
-            ttl: &ttl,
-        },
-    )?;
-
-    // Signing never returns a private key, so a PFX request degrades to PEM
-    // output with a warning inside finish_issued_cert.
-    vault::finish_issued_cert(
-        client,
-        &data,
-        &vault::IssuedOutput {
-            mount: &mount,
-            output_base: &output_base,
-            pfx_password: pfx_password.as_deref(),
-            store_path: store_path.as_deref(),
-            kv_version,
-        },
-    )?;
-
-    Ok(exit_code::SUCCESS)
-}
-
-fn run_vault_revoke(client: &vault::VaultClient, args: cli::VaultRevokeArgs) -> Result<i32> {
-    let cert_pem = if let Some(ref path) = args.cert_file {
-        Some(std::fs::read_to_string(path).with_context(|| format!("Failed to read certificate file: {path}"))?)
-    } else {
-        None
-    };
-
-    vault::revoke_certificate(client, &args.mount, args.serial.as_deref(), cert_pem.as_deref())?;
-
-    Ok(exit_code::SUCCESS)
-}
-
-fn run_vault_list(client: &vault::VaultClient, args: cli::VaultListArgs) -> Result<i32> {
-    let entries = vault::list_certificates(
-        client,
-        &args.mount,
-        args.show_details,
-        args.expired_only,
-        args.valid_only,
-    )?;
-
-    // Export to file if requested
-    if let Some(ref export_path) = args.export {
-        vault::export_cert_list(&entries, export_path)?;
-        return Ok(exit_code::SUCCESS);
-    }
-
-    print_structured(args.format, &entries, || {
-        println!("{} {} certificates", "Vault PKI:".bold(), entries.len());
-        for entry in &entries {
-            let status = if entry.status == "expired" {
-                "EXPIRED".red().to_string()
-            } else {
-                entry.status.green().to_string()
-            };
-            let cn = entry.common_name.as_deref().unwrap_or("(unknown)");
-            println!("  {} [{}] {}", entry.serial_number, status, cn);
-            if !entry.not_after.is_empty() {
-                println!("    Not After: {}", entry.not_after);
+    let parsed = command
+        .try_get_matches_from(cli::default_to_check(args))
+        .and_then(|m| Cli::from_arg_matches(&m));
+    match parsed {
+        Ok(cli) => cli,
+        Err(e) => {
+            let _ = e.print();
+            if e.kind() == clap::error::ErrorKind::InvalidSubcommand
+                && let Some(word) = lone_word
+            {
+                errln!("\nTo check a host named '{word}', run: dcert check {word}");
             }
+            std::process::exit(e.exit_code());
         }
-    })?;
-
-    Ok(exit_code::SUCCESS)
+    }
 }
 
-fn run_vault_store(client: &vault::VaultClient, args: cli::VaultStoreArgs) -> Result<i32> {
-    let cert_pem = std::fs::read_to_string(&args.cert_file)
-        .with_context(|| format!("Failed to read certificate file: {}", args.cert_file))?;
-    let key_pem = std::fs::read_to_string(&args.key_file)
-        .with_context(|| format!("Failed to read key file: {}", args.key_file))?;
-
-    vault::kv_store(
-        client,
-        &args.path,
-        &cert_pem,
-        &key_pem,
-        &args.cert_key,
-        &args.key_key,
-        args.kv_version,
-    )?;
-
-    Ok(exit_code::SUCCESS)
-}
-
-fn run_vault_validate(client: &vault::VaultClient, args: cli::VaultValidateArgs) -> Result<i32> {
-    vault::validate_from_kv(client, &args.path, &args.cert_key, &args.key_key, args.kv_version)?;
-    Ok(exit_code::SUCCESS)
-}
-
-fn run_vault_renew(client: &vault::VaultClient, args: cli::VaultRenewArgs) -> Result<i32> {
-    let role = vault::resolve_role(client, args.role)?;
-
-    vault::renew_certificate(
-        client,
-        &vault::RenewRequest {
-            kv_path: &args.path,
-            mount: &args.mount,
-            role: &role,
-            ttl: &args.ttl,
-            cert_key_name: &args.cert_key,
-            key_key_name: &args.key_key,
-            kv_version: args.kv_version,
-            san_overrides: &args.san,
-            ip_san_overrides: &args.ip_san,
-        },
-    )?;
-
-    Ok(exit_code::SUCCESS)
-}
-
-fn run() -> Result<i32> {
-    let os_args: Vec<String> = std::env::args().collect();
-
-    // Backward-compatible default: inject "check" when first arg isn't a known subcommand
-    let cli = if os_args.len() > 1 {
-        let first_arg = &os_args[1];
-        if KNOWN_SUBCOMMANDS.contains(&first_arg.as_str()) {
-            Cli::parse()
-        } else {
-            // Insert "check" after program name
-            let mut new_args = vec![os_args[0].clone(), "check".to_string()];
-            new_args.extend(os_args[1..].iter().cloned());
-            Cli::parse_from(new_args)
-        }
-    } else {
-        Cli::parse()
-    };
-
-    match cli.command {
+fn run(command: Command) -> Result<i32> {
+    match command {
         Command::Check(args) => run_check(*args),
         Command::Convert(args) => run_convert(args),
         Command::VerifyKey(args) => run_verify_key(*args),
         Command::Csr(args) => run_csr(args),
-        Command::Vault(args) => run_vault(*args),
+        Command::Vault(args) => vaultcmd::run_vault(*args),
         Command::Diagnose(mut args) => {
             args.diagnose_only = true;
             run_check(*args)
@@ -1036,7 +784,30 @@ fn run() -> Result<i32> {
         Command::Ciphers(args) => run_ciphers(args),
         Command::TlsScan(args) => run_tls_scan(*args),
         Command::Policy(args) => run_policy(args),
+        Command::Completions { shell } => {
+            let mut script = Vec::new();
+            clap_complete::generate(shell, &mut Cli::command(), "dcert", &mut script);
+            dcert::out!("{}", String::from_utf8_lossy(&script));
+            Ok(exit_code::SUCCESS)
+        }
+        Command::Man { command } => run_man(&command),
     }
+}
+
+/// `dcert man`: the manual page of the tool, or of one command.
+fn run_man(path: &[String]) -> Result<i32> {
+    let mut root = Cli::command();
+    root.build();
+    let mut command = &root;
+    for name in path {
+        command = command
+            .find_subcommand(name)
+            .ok_or_else(|| anyhow::anyhow!("no command '{}'; see `dcert --help`", path.join(" ")))?;
+    }
+    let mut page = Vec::new();
+    clap_mangen::Man::new(command.clone()).render(&mut page)?;
+    dcert::out!("{}", String::from_utf8_lossy(&page));
+    Ok(exit_code::SUCCESS)
 }
 
 /// `dcert policy`: list, show and describe the TLS policy catalogue.
@@ -1047,7 +818,7 @@ fn run_policy(args: cli::PolicyArgs) -> Result<i32> {
         cli::PolicyMode::List { provider, format } => {
             let policies: Vec<&TlsPolicy> = catalogue.by_provider(provider).collect();
             print_structured(format, &policies, || {
-                println!("{} policies", policies.len());
+                outln!("{} policies", policies.len());
                 for p in &policies {
                     let mut tags: Vec<&str> = Vec::new();
                     if p.post_quantum {
@@ -1056,7 +827,7 @@ fn run_policy(args: cli::PolicyArgs) -> Result<i32> {
                     if p.fips {
                         tags.push("FIPS");
                     }
-                    println!(
+                    outln!(
                         "  {:<16} {:<52} TLS {:<15} {}",
                         p.provider.label(),
                         p.id,
@@ -1082,7 +853,7 @@ fn run_policy(args: cli::PolicyArgs) -> Result<i32> {
             Ok(exit_code::SUCCESS)
         }
         cli::PolicyMode::Schema => {
-            println!("{}", serde_json::to_string_pretty(&PolicyCatalogue::json_schema())?);
+            outln!("{}", serde_json::to_string_pretty(&PolicyCatalogue::json_schema())?);
             Ok(exit_code::SUCCESS)
         }
         cli::PolicyMode::Test(args) => run_policy_test(*args),
@@ -1225,7 +996,7 @@ fn run_policy_test(args: cli::PolicyTestArgs) -> Result<i32> {
                 best,
             };
             print_structured(args.format, &output, || {
-                println!(
+                outln!(
                     "{} {} ({} handshakes)",
                     "Closest TLS policies for".bold(),
                     args.target,
@@ -1237,9 +1008,9 @@ fn run_policy_test(args: cli::PolicyTestArgs) -> Result<i32> {
                     } else {
                         format!("{} deviations", c.failed).yellow()
                     };
-                    println!("  {:<52} {:<16} {mark}", c.policy, c.provider.label());
+                    outln!("  {:<52} {:<16} {mark}", c.policy, c.provider.label());
                     for d in c.deviations.iter().take(3) {
-                        println!("      {d}");
+                        outln!("      {d}");
                     }
                 }
             })?;
@@ -1256,7 +1027,7 @@ fn print_policy_report(target: &str, report: &dcert::tlspolicy::conformance::Pol
         Verdict::NonConformant => "NON CONFORMANT".red().bold(),
         Verdict::Inconclusive => "INCONCLUSIVE".yellow().bold(),
     };
-    println!(
+    outln!(
         "{} against {} ({}): {verdict}",
         target.bold(),
         report.policy,
@@ -1267,7 +1038,7 @@ fn print_policy_report(target: &str, report: &dcert::tlspolicy::conformance::Pol
         .iter()
         .map(|k| format!("{k:?}").to_uppercase())
         .collect();
-    println!(
+    outln!(
         "  Certificates: {}   Handshakes: {handshakes}",
         if keys.is_empty() {
             "unknown".to_string()
@@ -1276,12 +1047,12 @@ fn print_policy_report(target: &str, report: &dcert::tlspolicy::conformance::Pol
         }
     );
     if !report.deviations.is_empty() {
-        println!("  Deviations:");
+        outln!("  Deviations:");
         for d in &report.deviations {
-            println!("    {} {d}", "FAIL".red());
+            outln!("    {} {d}", "FAIL".red());
         }
     }
-    println!("  Checks:");
+    outln!("  Checks:");
     for c in &report.checks {
         let badge = match c.outcome {
             Outcome::Pass => "PASS".green(),
@@ -1297,7 +1068,7 @@ fn print_policy_report(target: &str, report: &dcert::tlspolicy::conformance::Pol
             dcert::tlspolicy::conformance::Expected::Accept => "accept",
             dcert::tlspolicy::conformance::Expected::Reject => "reject",
         };
-        println!(
+        outln!(
             "    {badge} {:<16} {}: expected {expected}, observed {}{}",
             format!("{:?}", c.kind),
             dcert::debug::display_safe(&subject),
@@ -1313,22 +1084,22 @@ fn print_policy_report(target: &str, report: &dcert::tlspolicy::conformance::Pol
 
 /// One policy, with each suite in every notation.
 fn print_policy_pretty(p: &dcert::tlspolicy::TlsPolicy) {
-    println!("{} ({})", p.id.bold(), p.provider.label());
-    println!("  Protocols : TLS {}", p.protocols.join(", TLS "));
+    outln!("{} ({})", p.id.bold(), p.provider.label());
+    outln!("  Protocols : TLS {}", p.protocols.join(", TLS "));
     let suite_line = |name: &str| match dcert::ciphers::Cipher::parse(name) {
         Ok(c) => format!("{}  {:<44} {}", c.code_point(), c.iana, c.openssl.unwrap_or("-")),
         Err(_) => name.to_string(),
     };
     if !p.tls13_suites.is_empty() {
-        println!("  TLS 1.3 suites:");
+        outln!("  TLS 1.3 suites:");
         for s in &p.tls13_suites {
-            println!("    {}", suite_line(s));
+            outln!("    {}", suite_line(s));
         }
     }
     if !p.tls12_ciphers.is_empty() {
-        println!("  TLS 1.2 ciphers:");
+        outln!("  TLS 1.2 ciphers:");
         for s in &p.tls12_ciphers {
-            println!("    {}", suite_line(s));
+            outln!("    {}", suite_line(s));
         }
     }
     let mut groups = p.groups.join(", ");
@@ -1339,16 +1110,16 @@ fn print_policy_pretty(p: &dcert::tlspolicy::TlsPolicy) {
             format!("{groups}, plus classical groups the provider does not list")
         };
     }
-    println!("  Groups    : {groups}");
-    println!("  FIPS      : {}", if p.fips { "yes" } else { "no" });
-    println!("  Post quantum: {}", if p.post_quantum { "yes" } else { "no" });
+    outln!("  Groups    : {groups}");
+    outln!("  FIPS      : {}", if p.fips { "yes" } else { "no" });
+    outln!("  Post quantum: {}", if p.post_quantum { "yes" } else { "no" });
     if !p.default_for.is_empty() {
-        println!("  Default for: {}", p.default_for.join(", "));
+        outln!("  Default for: {}", p.default_for.join(", "));
     }
     if let Some(notes) = &p.notes {
-        println!("  Notes     : {notes}");
+        outln!("  Notes     : {notes}");
     }
-    println!("  Source    : {} (retrieved {})", p.source_url, p.retrieved);
+    outln!("  Source    : {} (retrieved {})", p.source_url, p.retrieved);
 }
 
 /// Host, port and transport of a probe target: an HTTPS URL, or
@@ -1415,7 +1186,7 @@ fn run_tls_scan(args: cli::TlsScanArgs) -> Result<i32> {
 /// Pretty output of a scan: versions, accepted suites, groups.
 fn print_scan_pretty(report: &dcert::tlsscan::ScanReport) {
     use dcert::tlsscan::GroupStatus;
-    println!(
+    outln!(
         "{} {} ({} of at most {} handshakes)",
         "TLS scan of".bold(),
         report.target,
@@ -1425,13 +1196,13 @@ fn print_scan_pretty(report: &dcert::tlsscan::ScanReport) {
     for v in &report.versions {
         if !v.accepted {
             let why = v.alert.as_deref().unwrap_or("refused");
-            println!("  TLS {:<4} {} ({why})", v.version, "rejected".red());
+            outln!("  TLS {:<4} {} ({why})", v.version, "rejected".red());
             continue;
         }
-        println!("  TLS {:<4} {}", v.version, "accepted".green());
+        outln!("  TLS {:<4} {}", v.version, "accepted".green());
         for c in v.ciphers.iter().filter(|c| c.accepted) {
             let code = c.cipher.code.map(|n| format!("0x{n:04X}")).unwrap_or_default();
-            println!(
+            outln!(
                 "    {code:<7} {:<48} {:<32} {:<12} {}",
                 c.cipher.iana.as_deref().unwrap_or("-"),
                 c.cipher.openssl,
@@ -1441,7 +1212,7 @@ fn print_scan_pretty(report: &dcert::tlsscan::ScanReport) {
         }
         let rejected = v.ciphers.iter().filter(|c| !c.accepted).count();
         if rejected > 0 {
-            println!("    {rejected} other suites offered and refused");
+            outln!("    {rejected} other suites offered and refused");
         }
     }
     if let Some(version) = report.groups_version {
@@ -1454,19 +1225,19 @@ fn print_scan_pretty(report: &dcert::tlsscan::ScanReport) {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        println!("  Groups at TLS {version}:");
-        println!("    accepted     : {}", list(GroupStatus::Accepted).green());
-        println!("    refused      : {}", list(GroupStatus::Rejected));
+        outln!("  Groups at TLS {version}:");
+        outln!("    accepted     : {}", list(GroupStatus::Accepted).green());
+        outln!("    refused      : {}", list(GroupStatus::Rejected));
         let untestable = list(GroupStatus::NotTestable);
         if !untestable.is_empty() {
-            println!(
+            outln!(
                 "    not testable : {untestable} (linked {})",
                 openssl::version::version()
             );
         }
     }
     if report.truncated {
-        println!(
+        outln!(
             "  {} the scan stopped at --max-handshakes {}; raise it to try every suite and group",
             "Note:".yellow(),
             report.max_handshakes
@@ -1478,26 +1249,26 @@ fn print_scan_pretty(report: &dcert::tlsscan::ScanReport) {
 fn print_cipher_details(d: &dcert::ciphers::CipherDetails) {
     let c = d.cipher;
     let yes_no = |b: bool| if b { "yes" } else { "no" };
-    println!("{}", c.iana.bold());
-    println!("  Code point      : {}", d.code_point);
-    println!(
+    outln!("{}", c.iana.bold());
+    outln!("  Code point      : {}", d.code_point);
+    outln!(
         "  OpenSSL name    : {}",
         c.openssl.unwrap_or("none (not implemented by OpenSSL)")
     );
-    println!(
+    outln!(
         "  Protocol        : {}",
         match c.protocol {
             dcert::ciphers::Protocol::Tls12 => "TLS 1.2 and earlier",
             dcert::ciphers::Protocol::Tls13 => "TLS 1.3",
         }
     );
-    println!("  Key exchange    : {}", c.kx);
-    println!("  Authentication  : {}", c.au);
-    println!("  Encryption      : {}", c.enc);
-    println!("  MAC             : {}", c.mac);
-    println!("  AEAD            : {}", yes_no(c.aead));
-    println!("  Forward secrecy : {}", yes_no(c.pfs));
-    println!("  FIPS approved   : {}", yes_no(c.fips));
+    outln!("  Key exchange    : {}", c.kx);
+    outln!("  Authentication  : {}", c.au);
+    outln!("  Encryption      : {}", c.enc);
+    outln!("  MAC             : {}", c.mac);
+    outln!("  AEAD            : {}", yes_no(c.aead));
+    outln!("  Forward secrecy : {}", yes_no(c.pfs));
+    outln!("  FIPS approved   : {}", yes_no(c.fips));
     let status = if c.recommended {
         "recommended".green()
     } else if c.discouraged {
@@ -1505,7 +1276,7 @@ fn print_cipher_details(d: &dcert::ciphers::CipherDetails) {
     } else {
         "not recommended".normal()
     };
-    println!("  IANA status     : {status}");
+    outln!("  IANA status     : {status}");
     let weak: Vec<&str> = [
         (c.null, "NULL encryption"),
         (c.anonymous, "anonymous"),
@@ -1515,9 +1286,9 @@ fn print_cipher_details(d: &dcert::ciphers::CipherDetails) {
     .filter_map(|(on, label)| on.then_some(label))
     .collect();
     if !weak.is_empty() {
-        println!("  Weakness        : {}", weak.join(", ").red());
+        outln!("  Weakness        : {}", weak.join(", ").red());
     }
-    println!(
+    outln!(
         "  Offerable here  : {} (linked {})",
         yes_no(d.offerable),
         openssl::version::version()
@@ -1534,7 +1305,7 @@ fn run_ciphers(args: cli::CiphersArgs) -> Result<i32> {
         } => {
             let rows = dcert::ciphers::list(protocol.map(Into::into), offerable);
             print_structured(format, &rows, || {
-                println!("{} cipher suites", rows.len());
+                outln!("{} cipher suites", rows.len());
                 for d in &rows {
                     let flags = [
                         (d.cipher.pfs, "PFS"),
@@ -1545,7 +1316,7 @@ fn run_ciphers(args: cli::CiphersArgs) -> Result<i32> {
                     .filter_map(|(on, label)| on.then_some(label))
                     .collect::<Vec<_>>()
                     .join(" ");
-                    println!(
+                    outln!(
                         "  {}  {:<48} {:<34} {}",
                         d.code_point,
                         d.cipher.iana,
@@ -1588,9 +1359,9 @@ fn run_kb(args: cli::KbArgs) -> Result<i32> {
                 })
                 .collect();
             print_structured(format, &rows, || {
-                println!("{} entries (knowledge base version {})", kb.entries.len(), kb.version);
+                outln!("{} entries (knowledge base version {})", kb.entries.len(), kb.version);
                 for e in &kb.entries {
-                    println!("  {:<46} {:<24} {}", e.id, e.layer.label(), e.title);
+                    outln!("  {:<46} {:<24} {}", e.id, e.layer.label(), e.title);
                 }
             })?;
             Ok(exit_code::SUCCESS)
@@ -1610,7 +1381,7 @@ fn run_kb(args: cli::KbArgs) -> Result<i32> {
             Ok(exit_code::SUCCESS)
         }
         KbMode::Validate { file } => {
-            let text = std::fs::read_to_string(&file).with_context(|| format!("Failed to read {file}"))?;
+            let text = read_capped_string(Path::new(&file), MAX_INPUT_FILE_BYTES, "knowledge base file")?;
             let kb = diagnose::KnowledgeBase::parse(&text)
                 .with_context(|| format!("{file} is not a valid knowledge base"))?;
             let mut merged = diagnose::KnowledgeBase::builtin()?;
@@ -1618,7 +1389,7 @@ fn run_kb(args: cli::KbArgs) -> Result<i32> {
             let file_count = kb.entries.len();
             merged.merge(kb);
             let replaced = builtin_count + file_count - merged.entries.len();
-            println!(
+            outln!(
                 "{} {file}: {file_count} entries ({replaced} override built in entries, {} new)",
                 "OK".green().bold(),
                 file_count - replaced
@@ -1648,7 +1419,7 @@ fn run_kb(args: cli::KbArgs) -> Result<i32> {
             // code says nothing matched.
             print_structured(format, &answers, || print_explanations_pretty(&answers))?;
             if answers.is_empty() {
-                eprintln!(
+                warnln!(
                     "{} nothing in the reference base matches '{query}'; try `dcert kb topics` for what can be looked up",
                     "Note:".yellow().bold()
                 );
@@ -1661,16 +1432,16 @@ fn run_kb(args: cli::KbArgs) -> Result<i32> {
             let idx = kbref::index(&rb);
             print_structured(format, &idx, || {
                 for svc in &idx {
-                    println!("{} {}", svc.name.bold(), format!("[{}]", svc.service).dimmed());
+                    outln!("{} {}", svc.name.bold(), format!("[{}]", svc.service).dimmed());
                     let codes: Vec<String> = svc.statuses.iter().map(ToString::to_string).collect();
-                    println!("  status codes: {}", codes.join(" "));
-                    println!("  headers:      {}", svc.headers.join(", "));
-                    println!(
+                    outln!("  status codes: {}", codes.join(" "));
+                    outln!("  headers:      {}", svc.headers.join(", "));
+                    outln!(
                         "  api errors:   {} names (try `dcert kb explain <ExceptionName>`)",
                         svc.error_count
                     );
-                    println!("  topics:       {}", svc.topics.join(", "));
-                    println!();
+                    outln!("  topics:       {}", svc.topics.join(", "));
+                    outln!();
                 }
             })?;
             Ok(exit_code::SUCCESS)
@@ -1681,103 +1452,75 @@ fn run_kb(args: cli::KbArgs) -> Result<i32> {
 /// Render `dcert kb explain` answers for humans.
 fn print_explanations_pretty(answers: &[kbref::Explanation]) {
     for a in answers {
-        println!(
+        outln!(
             "{} {} {}",
             a.kind.to_uppercase().cyan().bold(),
             dcert::debug::display_safe(&a.subject).bold(),
             format!("[{}]", a.service).dimmed()
         );
         for line in output::wrap_lines(&a.summary, 96) {
-            println!("    {line}");
+            outln!("    {line}");
         }
         for d in &a.details {
             let mut lines = output::wrap_lines(d, 92).into_iter();
             if let Some(first) = lines.next() {
-                println!("      - {first}");
+                outln!("      - {first}");
             }
             for rest in lines {
-                println!("        {rest}");
+                outln!("        {rest}");
             }
         }
         for r in &a.references {
-            println!("      {}", r.dimmed());
+            outln!("      {}", r.dimmed());
         }
-        println!();
+        outln!();
     }
+}
+
+/// PEM or a list of targets piped to `dcert` without a command. `None` when
+/// stdin is a terminal, empty or larger than the input limit.
+fn piped_input() -> Option<String> {
+    use std::io::{IsTerminal, Read as _};
+    if std::io::stdin().is_terminal() {
+        return None;
+    }
+    let mut buf = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(MAX_INPUT_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    (!buf.is_empty() && buf.len() <= MAX_INPUT_FILE_BYTES).then(|| String::from_utf8_lossy(&buf).into_owned())
 }
 
 fn main() {
     // One process wide Ctrl+C handler, registered before any command runs.
     register_sigint_handler();
 
-    // When no arguments are provided and stdin has piped data, treat it as PEM input
-    if std::env::args().len() == 1 {
-        use std::io::{IsTerminal, Read as _};
-
-        if !std::io::stdin().is_terminal() {
-            // Try to read piped data — if non-empty, process as PEM content
-            let mut buf = Vec::new();
-            if std::io::stdin()
-                .lock()
-                .take(MAX_INPUT_FILE_BYTES as u64 + 1)
-                .read_to_end(&mut buf)
-                .is_ok()
-                && !buf.is_empty()
-                && buf.len() <= MAX_INPUT_FILE_BYTES
-            {
-                // Re-parse with "check -" injected so clap builds the default CheckArgs
-                let new_args = vec![
-                    std::env::args().next().unwrap_or_else(|| "dcert".to_string()),
-                    "check".to_string(),
-                    "-".to_string(),
-                ];
-                let cli = Cli::parse_from(new_args);
-                let content = String::from_utf8_lossy(&buf).to_string();
-                match cli.command {
-                    Command::Check(args) => match run_check_with_stdin(*args, Some(content)) {
-                        Ok(code) => std::process::exit(code),
-                        Err(e) => {
-                            eprintln!(
-                                "{} {}",
-                                "Error:".red().bold(),
-                                dcert::debug::display_safe(&e.to_string())
-                            );
-                            std::process::exit(exit_code::ERROR);
-                        }
-                    },
-                    // The stdin-pipe path injects `check -` above, so any other
-                    // variant here would mean a clap mis-parse. Surface that
-                    // as a friendly error rather than an `unreachable!()` panic
-                    // so future subcommand additions don't crash users.
-                    other => {
-                        eprintln!(
-                            "{} stdin pipe is only supported for `dcert check ...`; got: {:?}",
-                            "Error:".red().bold(),
-                            other
-                        );
-                        std::process::exit(exit_code::ERROR);
-                    }
-                }
-            }
+    let mut args: Vec<OsString> = std::env::args_os().collect();
+    let mut stdin = None;
+    if cli::first_argument(&args).is_none() {
+        stdin = piped_input();
+        if stdin.is_none() {
+            let _ = Cli::command().print_help();
+            std::process::exit(exit_code::SUCCESS);
         }
-
-        if let Err(e) = Cli::command().print_help() {
-            eprintln!("{} failed to render help: {}", "Error:".red().bold(), e);
-            std::process::exit(exit_code::ERROR);
-        }
-        println!();
-        std::process::exit(0);
+        args.extend(["check".into(), "-".into()]);
     }
 
-    match run() {
-        Ok(code) => std::process::exit(code),
-        Err(e) => {
-            eprintln!(
-                "{} {}",
-                "Error:".red().bold(),
-                dcert::debug::display_safe(&e.to_string())
-            );
-            std::process::exit(exit_code::ERROR);
-        }
-    }
+    let cli = parse_args(args);
+    term::init(cli.color, cli.quiet);
+    let result = match (stdin, cli.command) {
+        (Some(content), Command::Check(args)) => run_check_with_stdin(*args, Some(content)),
+        (_, command) => run(command),
+    };
+    std::process::exit(result.unwrap_or_else(|e| {
+        // The whole chain of causes, as JSON output has it.
+        errln!(
+            "{} {}",
+            "Error:".red().bold(),
+            dcert::debug::display_safe(&format!("{e:#}"))
+        );
+        exit_code::ERROR
+    }));
 }

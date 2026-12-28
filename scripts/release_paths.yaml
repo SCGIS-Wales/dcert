@@ -26,5 +26,7 @@ no_release:
   - "docs/**"
   - "kb/SOURCES.md"
   - ".github/ISSUE_TEMPLATE/**"
+  - ".github/CODEOWNERS"
+  - ".github/pull_request_template.md"
   - ".github/codeql/**"
   - ".github/dependabot.yml"

@@ -456,9 +456,9 @@ pub fn parse_cert_infos_from_pem(pem_data: &str, opts: &CertProcessOpts) -> Resu
 
     // Return results even if some certs failed, but warn about errors
     if !errors.is_empty() {
-        eprintln!("Warning: Some certificates had issues:");
+        warnln!("Warning: Some certificates had issues:");
         for error in &errors {
-            eprintln!("  - {error}");
+            warnln!("  - {error}");
         }
     }
 

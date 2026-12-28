@@ -41,6 +41,7 @@ logger = logging.getLogger(__name__)
 #: the binaries need.
 PLATFORM_MAP: dict[str, str] = {
     "dcert-x86_64-unknown-linux-gnu.tar.gz": "manylinux_2_34_x86_64",
+    "dcert-aarch64-unknown-linux-gnu.tar.gz": "manylinux_2_34_aarch64",
     "dcert-x86_64-apple-darwin.tar.gz": "macosx_10_15_x86_64",
     "dcert-aarch64-apple-darwin.tar.gz": "macosx_11_0_arm64",
     "dcert-x86_64-pc-windows-msvc.zip": "win_amd64",

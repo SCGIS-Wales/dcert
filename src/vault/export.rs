@@ -1,13 +1,15 @@
-//! What a command writes: PEM and PFX files, certificate lists, the report on screen.
+//! What a command writes: PEM and PFX files, and certificate lists.
 
 use anyhow::{Context, Result};
 use colored::*;
 use std::path::Path;
 
-use super::{VaultCertListEntry, VaultClient, VaultPkiIssueData, build_full_chain, kv_store};
-use crate::cert::{CertProcessOpts, parse_cert_infos_from_pem};
-use crate::convert;
-use crate::output::{PrettyDebugInfo, print_pretty};
+use super::{
+    StoreOutcome, StoreRequest, VaultCertListEntry, VaultClient, VaultPkiIssueData, WriteDecision, build_full_chain,
+    decide_kv_write, kv_store,
+};
+use crate::cert::{CertInfo, CertProcessOpts, parse_cert_infos_from_pem};
+use crate::convert::{self, OnExisting};
 
 /// Escape a field value for RFC 4180 CSV output.
 ///
@@ -29,10 +31,10 @@ fn csv_escape(field: &str) -> String {
     }
 }
 
-pub fn export_cert_list(entries: &[VaultCertListEntry], export_path: &str) -> Result<()> {
+pub fn export_cert_list(entries: &[VaultCertListEntry], export_path: &str, on_existing: OnExisting) -> Result<()> {
     if export_path.ends_with(".xlsx") {
         #[cfg(feature = "xlsx")]
-        export_cert_list_xlsx(entries, export_path)?;
+        export_cert_list_xlsx(entries, export_path, on_existing)?;
         #[cfg(not(feature = "xlsx"))]
         anyhow::bail!(
             "Excel export is not available: this dcert was built without the `xlsx` feature. \
@@ -50,21 +52,20 @@ pub fn export_cert_list(entries: &[VaultCertListEntry], export_path: &str) -> Re
                 csv_escape(&entry.status),
             ));
         }
-        convert::write_new_file(Path::new(export_path), csv.as_bytes(), false)
+        convert::write_public_file(export_path, csv.as_bytes(), on_existing)
             .with_context(|| format!("Failed to write CSV file: {export_path}"))?;
     } else {
         // Default to JSON
         let json = serde_json::to_string_pretty(entries).with_context(|| "Failed to serialize certificate list")?;
-        convert::write_new_file(Path::new(export_path), json.as_bytes(), false)
+        convert::write_public_file(export_path, json.as_bytes(), on_existing)
             .with_context(|| format!("Failed to write JSON file: {export_path}"))?;
     }
 
-    println!("Certificate list exported to {export_path}");
     Ok(())
 }
 
 #[cfg(feature = "xlsx")]
-fn export_cert_list_xlsx(entries: &[VaultCertListEntry], export_path: &str) -> Result<()> {
+fn export_cert_list_xlsx(entries: &[VaultCertListEntry], export_path: &str, on_existing: OnExisting) -> Result<()> {
     use rust_xlsxwriter::{Format, Workbook};
 
     let mut workbook = Workbook::new();
@@ -106,39 +107,13 @@ fn export_cert_list_xlsx(entries: &[VaultCertListEntry], export_path: &str) -> R
     let contents = workbook
         .save_to_buffer()
         .map_err(|e| anyhow::anyhow!("Failed to build Excel file: {e}"))?;
-    convert::write_new_file(Path::new(export_path), &contents, false)
+    convert::write_public_file(export_path, &contents, on_existing)
         .with_context(|| format!("Failed to write Excel file: {export_path}"))
 }
 
 // ---------------------------------------------------------------------------
 // File Output
 // ---------------------------------------------------------------------------
-
-/// Write PEM certificate chain and private key to files.
-///
-/// Neither write follows a symlink planted at the destination: the chain goes
-/// through [`convert::write_public_file`] and the key through
-/// [`convert::write_private_file`] (owner only permissions).
-pub fn write_pem_files(
-    cert_chain_pem: &str,
-    private_key_pem: Option<&str>,
-    base_name: &str,
-) -> Result<(String, Option<String>)> {
-    let cert_path = format!("{base_name}.crt");
-    convert::write_public_file(&cert_path, cert_chain_pem.as_bytes())
-        .with_context(|| format!("Failed to write certificate file: {cert_path}"))?;
-
-    let key_path = if let Some(key) = private_key_pem {
-        let kp = format!("{base_name}.key");
-        convert::write_private_file(&kp, key.as_bytes())
-            .with_context(|| format!("Failed to write private key file: {kp}"))?;
-        Some(kp)
-    } else {
-        None
-    };
-
-    Ok((cert_path, key_path))
-}
 
 /// Where and how an issued or signed certificate is delivered.
 #[derive(Debug, Clone)]
@@ -149,104 +124,179 @@ pub struct IssuedOutput<'a> {
     pub output_base: &'a str,
     /// When set, a PKCS12 bundle is written instead of PEM files.
     pub pfx_password: Option<&'a str>,
+    /// Whether Vault returns a private key: `issue` does, `sign` never does.
+    pub has_key: bool,
+    /// What to do with output files that exist.
+    pub on_existing: OnExisting,
     /// When set, the chain and key are also stored in Vault KV at this path.
     pub store_path: Option<&'a str>,
     /// KV engine version for `store_path`.
     pub kv_version: u8,
 }
 
+impl IssuedOutput<'_> {
+    /// The files this output writes.
+    fn paths(&self) -> Vec<String> {
+        let extensions: &[&str] = match (self.pfx_password, self.has_key) {
+            (Some(_), true) => &["pfx"],
+            (None, true) => &["crt", "key"],
+            (_, false) => &["crt"],
+        };
+        extensions.iter().map(|e| format!("{}.{e}", self.output_base)).collect()
+    }
+
+    /// Settle every reason not to deliver before a certificate is issued:
+    /// output files that exist, and a secret at the store path. `yes` answers
+    /// for the secret.
+    pub fn prepare(&self, client: &VaultClient, yes: bool) -> Result<WriteDecision> {
+        for path in self.paths() {
+            convert::check_output_path(Path::new(&path), self.on_existing)?;
+        }
+        let Some(kv_path) = self.store_path else {
+            return Ok(WriteDecision::Free);
+        };
+        let decision = decide_kv_write(client, kv_path, self.kv_version, yes)?;
+        if decision == WriteDecision::Keep {
+            anyhow::bail!("Cancelled: the secret at '{kv_path}' was kept and no certificate was issued");
+        }
+        Ok(decision)
+    }
+}
+
+/// What `vault issue` or `vault sign` delivered.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct IssuedCertificate {
+    /// The chain, leaf first.
+    pub certificates: Vec<CertInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serial_number: Option<String>,
+    pub output_files: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stored: Option<StoreOutcome>,
+}
+
 /// The common tail of `vault issue` and `vault sign`: complete the chain,
-/// display it, write the output files and store in KV when asked.
+/// write the output files and store in KV when asked. `decision` is what
+/// [`IssuedOutput::prepare`] returned.
 ///
-/// A PFX needs the private key. `issue` returns one; `sign` never does, so a
-/// PFX request on a key-less result degrades to PEM output with a warning
-/// rather than failing after the certificate has already been issued.
-pub fn finish_issued_cert(client: &VaultClient, data: &VaultPkiIssueData, out: &IssuedOutput<'_>) -> Result<()> {
+/// A PFX needs the private key. `sign` returns none, so a PFX request there
+/// degrades to PEM output with a warning rather than failing after the
+/// certificate has been issued.
+pub fn finish_issued_cert(
+    client: &VaultClient,
+    data: &VaultPkiIssueData,
+    out: &IssuedOutput<'_>,
+    decision: WriteDecision,
+) -> Result<IssuedCertificate> {
     let full_chain = build_full_chain(client, &data.certificate, &data.ca_chain, out.mount);
-    display_certificate(&full_chain);
-
     let key_pem = data.private_key.as_deref();
-    match (out.pfx_password, key_pem) {
-        (Some(pfx_pw), Some(key_pem)) => {
-            let pfx_path = format!("{}.pfx", out.output_base);
-            write_pfx(&full_chain, key_pem, pfx_pw, &pfx_path)?;
-            println!("{}", format!("PFX written to {pfx_path}").green());
+    let output_files = match (out.pfx_password, key_pem) {
+        (Some(password), Some(key)) => {
+            let path = format!("{}.pfx", out.output_base);
+            write_pfx(&full_chain, key, password, &path, out.on_existing)?;
+            vec![path]
         }
-        (Some(_), None) => {
-            eprintln!(
-                "{} PFX output requires a private key, but Vault did not return one (the sign operation never does). \
-                 Writing PEM instead.",
-                "WARNING:".yellow().bold()
-            );
-            eprintln!("Use PFX output with 'vault issue' instead, or bundle manually with 'dcert convert pem-to-pfx'.");
-            write_pem_files(&full_chain, None, out.output_base)?;
+        (wants_pfx, _) => {
+            if wants_pfx.is_some() {
+                warnln!(
+                    "{} PFX output requires a private key, but Vault did not return one (the sign operation never does). \
+                     Writing PEM instead.",
+                    "WARNING:".yellow().bold()
+                );
+                warnln!(
+                    "Use PFX output with 'vault issue' instead, or bundle manually with 'dcert convert pem-to-pfx'."
+                );
+            }
+            write_pem_files(&full_chain, key_pem, out.output_base, out.on_existing)?
         }
-        (None, _) => {
-            write_pem_files(&full_chain, key_pem, out.output_base)?;
-        }
-    }
+    };
 
-    if let Some(kv_path) = out.store_path {
-        kv_store(
+    let stored = match out.store_path {
+        Some(kv_path) => Some(kv_store(
             client,
-            kv_path,
-            &full_chain,
-            key_pem.unwrap_or(""),
-            "cert",
-            "key",
-            out.kv_version,
-        )?;
+            &StoreRequest {
+                kv_path,
+                kv_version: out.kv_version,
+                cert_pem: &full_chain,
+                key_pem: key_pem.unwrap_or(""),
+                cert_key_name: "cert",
+                key_key_name: "key",
+            },
+            decision,
+        )?),
+        None => None,
+    };
+    Ok(IssuedCertificate {
+        certificates: parse_chain(&full_chain),
+        serial_number: data.serial_number.clone(),
+        output_files,
+        stored,
+    })
+}
+
+/// Write the PEM chain to `<base>.crt` and the private key, when there is
+/// one, to `<base>.key` (readable by its owner only). Returns the paths.
+pub fn write_pem_files(
+    cert_chain_pem: &str,
+    private_key_pem: Option<&str>,
+    base_name: &str,
+    on_existing: OnExisting,
+) -> Result<Vec<String>> {
+    let cert_path = format!("{base_name}.crt");
+    let mut paths = vec![cert_path.clone()];
+    // The key first: Vault does not hand it out a second time.
+    if let Some(key) = private_key_pem {
+        let key_path = format!("{base_name}.key");
+        convert::write_private_file(&key_path, key.as_bytes(), on_existing)
+            .with_context(|| format!("Failed to write private key file: {key_path}"))?;
+        paths.push(key_path);
     }
-    Ok(())
+    convert::write_public_file(&cert_path, cert_chain_pem.as_bytes(), on_existing)
+        .with_context(|| format!("Failed to write certificate file: {cert_path}"))?;
+    Ok(paths)
 }
 
 /// Bundle a chain and key into a PKCS12 file by way of a private temporary
 /// directory, since the converter works on paths.
-fn write_pfx(full_chain: &str, key_pem: &str, pfx_password: &str, pfx_path: &str) -> Result<()> {
+fn write_pfx(
+    full_chain: &str,
+    key_pem: &str,
+    pfx_password: &str,
+    pfx_path: &str,
+    on_existing: OnExisting,
+) -> Result<()> {
     let temp_dir = tempfile::TempDir::new().with_context(|| "Failed to create temporary directory")?;
-    let cert_path = temp_dir.path().join("cert.pem");
-    let key_path = temp_dir.path().join("key.pem");
-    let as_str = |p: &Path| -> Result<String> {
-        p.to_str()
-            .map(ToString::to_string)
-            .ok_or_else(|| anyhow::anyhow!("Temporary path contains invalid UTF-8: {}", p.display()))
-    };
-    let (cert_str, key_str) = (as_str(&cert_path)?, as_str(&key_path)?);
-    convert::write_public_file(&cert_str, full_chain.as_bytes())
-        .with_context(|| format!("Failed to write temp certificate file: {cert_str}"))?;
-    convert::write_private_file(&key_str, key_pem.as_bytes())
-        .with_context(|| format!("Failed to write temp key file: {key_str}"))?;
-    convert::pem_to_pfx(&cert_str, &key_str, pfx_password, pfx_path, None)
-        .with_context(|| format!("Failed to write PFX file: {pfx_path}"))?;
+    let base = temp_dir.path().join("bundle");
+    let base = base
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("Temporary path contains invalid UTF-8: {}", base.display()))?;
+    write_pem_files(full_chain, Some(key_pem), base, OnExisting::Refuse)?;
+    convert::pem_to_pfx(
+        &format!("{base}.crt"),
+        &format!("{base}.key"),
+        pfx_password,
+        pfx_path,
+        None,
+        on_existing,
+    )
+    .with_context(|| format!("Failed to write PFX file: {pfx_path}"))?;
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Display Certificate (reuse dcert check output)
-// ---------------------------------------------------------------------------
-
-pub fn display_certificate(pem_data: &str) {
+/// The certificates of a PEM chain that came from Vault. Text that does not
+/// parse gives a warning and an empty list: the caller has already issued or
+/// stored it, so failing here would only hide that.
+pub(super) fn parse_chain(pem_data: &str) -> Vec<CertInfo> {
     let opts = CertProcessOpts {
         expired_only: false,
         fingerprint: false,
         extensions: false,
     };
-
-    match parse_cert_infos_from_pem(pem_data, &opts) {
-        Ok(infos) => {
-            let debug = PrettyDebugInfo {
-                hostname: None,
-                conn: None,
-                http_protocol: &crate::cli::HttpProtocol::Http1_1,
-            };
-            print_pretty(&infos, &debug);
-        }
-        Err(e) => {
-            eprintln!("{} Failed to parse certificate: {}", "Error:".red().bold(), e);
-        }
-    }
+    parse_cert_infos_from_pem(pem_data, &opts).unwrap_or_else(|e| {
+        warnln!("{} Failed to parse certificate: {e:#}", "WARNING:".yellow().bold());
+        Vec::new()
+    })
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,12 +325,11 @@ mod tests {
         let cert = "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n";
         let key = "-----BEGIN PRIVATE KEY-----\nTESTKEY\n-----END PRIVATE KEY-----\n";
 
-        let (cert_path, key_path) = write_pem_files(cert, Some(key), &base).unwrap();
-        assert!(Path::new(&cert_path).exists());
-        assert!(key_path.is_some());
-        assert!(Path::new(&key_path.unwrap()).exists());
+        let paths = write_pem_files(cert, Some(key), &base, OnExisting::Refuse).unwrap();
+        assert_eq!(paths, [format!("{base}.crt"), format!("{base}.key")]);
+        assert!(Path::new(&paths[1]).exists());
 
-        let written_cert = fs::read_to_string(&cert_path).unwrap();
+        let written_cert = fs::read_to_string(&paths[0]).unwrap();
         assert!(written_cert.contains("TEST"));
     }
 
@@ -290,9 +339,9 @@ mod tests {
         let base = temp_dir.path().join("cert-only").to_str().unwrap().to_string();
 
         let cert = "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n";
-        let (cert_path, key_path) = write_pem_files(cert, None, &base).unwrap();
-        assert!(Path::new(&cert_path).exists());
-        assert!(key_path.is_none());
+        let paths = write_pem_files(cert, None, &base, OnExisting::Refuse).unwrap();
+        assert_eq!(paths, [format!("{base}.crt")]);
+        assert!(Path::new(&paths[0]).exists());
     }
 
     #[test]
@@ -315,7 +364,7 @@ mod tests {
             status: "valid".to_string(),
         }];
 
-        export_cert_list(&entries, &csv_path).unwrap();
+        export_cert_list(&entries, &csv_path, OnExisting::Refuse).unwrap();
         let content = fs::read_to_string(&csv_path).unwrap();
         assert!(content.contains("serial_number,common_name"));
         assert!(content.contains("aa:bb:cc"));
@@ -335,7 +384,7 @@ mod tests {
             status: "expired".to_string(),
         }];
 
-        export_cert_list(&entries, &json_path).unwrap();
+        export_cert_list(&entries, &json_path, OnExisting::Refuse).unwrap();
         let content = fs::read_to_string(&json_path).unwrap();
         let parsed: Vec<VaultCertListEntry> = serde_json::from_str(&content).unwrap();
         assert_eq!(parsed.len(), 1);
@@ -347,12 +396,14 @@ mod tests {
     fn xlsx_export_without_the_feature_is_a_clear_error() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let path = temp_dir.path().join("certs.xlsx").to_str().unwrap().to_string();
-        let err = export_cert_list(&[], &path).unwrap_err().to_string();
+        let err = export_cert_list(&[], &path, OnExisting::Refuse)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("`xlsx` feature"), "{err}");
         assert!(!Path::new(&path).exists());
     }
 
-    /// Every export format refuses a link, so a planted one cannot redirect
+    /// No export format follows a link, so a planted one cannot redirect
     /// the write to a file the user never named.
     #[cfg(unix)]
     #[test]
@@ -369,8 +420,9 @@ mod tests {
             let link = dir.path().join(format!("certs.{extension}"));
             std::os::unix::fs::symlink(&victim, &link).unwrap();
 
-            let err = format!("{:#}", export_cert_list(&[], link.to_str().unwrap()).unwrap_err());
-            assert!(err.contains("not a regular file"), "{extension}: {err}");
+            let shown = link.to_str().unwrap();
+            assert!(export_cert_list(&[], shown, OnExisting::Refuse).is_err(), "{extension}");
+            export_cert_list(&[], shown, OnExisting::Replace).unwrap();
             assert_eq!(fs::read_to_string(&victim).unwrap(), "do not touch", "{extension}");
         }
     }
@@ -380,7 +432,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("certs.csv");
         fs::write(&path, "an older and much longer report".repeat(20)).unwrap();
-        export_cert_list(&[], path.to_str().unwrap()).unwrap();
+        export_cert_list(&[], path.to_str().unwrap(), OnExisting::Replace).unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             "serial_number,common_name,not_before,not_after,status\n"
@@ -410,7 +462,7 @@ mod tests {
             },
         ];
 
-        export_cert_list(&entries, &xlsx_path).unwrap();
+        export_cert_list(&entries, &xlsx_path, OnExisting::Refuse).unwrap();
 
         // Verify the file exists and has non-zero size
         let metadata = fs::metadata(&xlsx_path).unwrap();
@@ -430,7 +482,7 @@ mod tests {
             status: "valid".to_string(),
         }];
 
-        export_cert_list(&entries, &txt_path).unwrap();
+        export_cert_list(&entries, &txt_path, OnExisting::Refuse).unwrap();
         // Unknown extension defaults to JSON
         let content = fs::read_to_string(&txt_path).unwrap();
         let parsed: Vec<VaultCertListEntry> = serde_json::from_str(&content).unwrap();
@@ -473,7 +525,10 @@ mod tests {
                 pfx_password: None,
                 store_path: Some("secret/certs/app"),
                 kv_version: 2,
+                has_key: true,
+                on_existing: OnExisting::Refuse,
             },
+            WriteDecision::Free,
         )
         .unwrap();
         let written = fs::read_to_string(format!("{base}.crt")).unwrap();
@@ -517,7 +572,10 @@ mod tests {
                 pfx_password: Some(&pfx_password),
                 store_path: None,
                 kv_version: 1,
+                has_key: false,
+                on_existing: OnExisting::Refuse,
             },
+            WriteDecision::Free,
         )
         .unwrap();
         assert!(Path::new(&format!("{base}.crt")).exists());
@@ -544,7 +602,10 @@ mod tests {
                 pfx_password: Some(&pfx_password),
                 store_path: None,
                 kv_version: 1,
+                has_key: true,
+                on_existing: OnExisting::Refuse,
             },
+            WriteDecision::Free,
         )
         .unwrap();
         assert!(Path::new(&format!("{base}.pfx")).exists());
@@ -562,7 +623,7 @@ mod tests {
         #[cfg(not(unix))]
         return;
 
-        write_pem_files("CHAIN", None, &base).unwrap();
+        write_pem_files("CHAIN", None, &base, OnExisting::Replace).unwrap();
         assert_eq!(
             fs::read_to_string(&victim).unwrap(),
             "untouched",

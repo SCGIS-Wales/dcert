@@ -70,14 +70,14 @@ impl VaultClient {
         let tls = VaultTlsSettings::resolve(config.cacert.as_deref(), config.skip_verify);
 
         if config.debug {
-            eprintln!("{}", "  Vault TLS configuration:".dimmed());
-            eprintln!("    skip_verify   : {}", tls.skip_verify);
-            eprintln!("    native roots  : {} (system CA store)", "enabled".green());
+            errln!("{}", "  Vault TLS configuration:".dimmed());
+            errln!("    skip_verify   : {}", tls.skip_verify);
+            errln!("    native roots  : {} (system CA store)", "enabled".green());
             if let (Some(path), Some(source)) = (&tls.cacert, tls.cacert_source) {
-                eprintln!("    CA cert       : {path} (from {source})");
+                errln!("    CA cert       : {path} (from {source})");
             }
             if let Some(dir) = &tls.capath {
-                eprintln!("    CA cert dir   : {dir}");
+                errln!("    CA cert dir   : {dir}");
             }
         }
 
@@ -88,12 +88,12 @@ impl VaultClient {
             .with_context(|| "Failed to build HTTP client for Vault")?;
 
         if config.debug && tls.capath.is_some() {
-            eprintln!("    CA certs loaded: {}", ca_summary.loaded);
+            errln!("    CA certs loaded: {}", ca_summary.loaded);
         }
 
         if config.debug {
-            eprintln!("    Target        : {}", crate::debug::sanitize_url(addr));
-            eprintln!();
+            errln!("    Target        : {}", crate::debug::sanitize_url(addr));
+            errln!();
         }
 
         Ok(Self {

@@ -39,9 +39,10 @@ def test_record_entry_format() -> None:
     assert size == "5"
 
 
-def test_platform_map_covers_the_four_release_archives() -> None:
+def test_platform_map_covers_the_five_release_archives() -> None:
     assert PLATFORM_MAP == {
         "dcert-x86_64-unknown-linux-gnu.tar.gz": "manylinux_2_34_x86_64",
+        "dcert-aarch64-unknown-linux-gnu.tar.gz": "manylinux_2_34_aarch64",
         "dcert-x86_64-apple-darwin.tar.gz": "macosx_10_15_x86_64",
         "dcert-aarch64-apple-darwin.tar.gz": "macosx_11_0_arm64",
         "dcert-x86_64-pc-windows-msvc.zip": "win_amd64",

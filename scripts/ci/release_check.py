@@ -62,12 +62,14 @@ TIMEOUT = 60
 #: Platform tags every release publishes, for each project.
 WHEEL_PLATFORMS = (
     "manylinux_2_34_x86_64",
+    "manylinux_2_34_aarch64",
     "macosx_10_15_x86_64",
     "macosx_11_0_arm64",
     "win_amd64",
 )
 ARCHIVES = (
     "dcert-x86_64-unknown-linux-gnu.tar.gz",
+    "dcert-aarch64-unknown-linux-gnu.tar.gz",
     "dcert-x86_64-apple-darwin.tar.gz",
     "dcert-aarch64-apple-darwin.tar.gz",
     "dcert-x86_64-pc-windows-msvc.zip",

@@ -57,7 +57,7 @@ jobs:
           pip install --quiet pyyaml click
           # release_paths.py writes release=true|false; anything it cannot
           # classify counts as code.
-          if python scripts/ci/release_paths.py --before "$BASE" --after "$HEAD" --title "" | grep -q '^release=false'; then
+          if python scripts/ci/release_paths.py decide --before "$BASE" --after "$HEAD" --title "" | grep -q '^release=false'; then
             echo "Documentation only: skipping the build and test jobs."
             echo "code=false" >> "$GITHUB_OUTPUT"
           else
@@ -317,6 +317,7 @@ jobs:
           scripts/test_dcert_wheel.py scripts/test_dcert_mcp_wheel.py scripts/test_extras_requirements.py scripts/test_openssl_upstream.py
           scripts/test_release_paths.py scripts/test_check_docs_commands.py scripts/test_release_check.py
           scripts/test_gen_trust_anchors.py scripts/test_gen_root_stores.py scripts/test_check_display_safe.py
+          scripts/test_check_capped_reads.py scripts/test_toolchain_pin.py
 
       # The embedded trust anchors (src/trust_anchors/) match their sources:
       # the Mozilla email set regenerates from the pinned NSS certdata.txt

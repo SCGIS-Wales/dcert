@@ -236,7 +236,7 @@ impl PublicRoots {
                 }
                 Err(e) => {
                     if let Some((cached, age)) = read_cached_roots() {
-                        eprintln!(
+                        warnln!(
                             "{} failed to refresh public roots ({}); using cached bundle from {} hours ago",
                             "Warning:".yellow().bold(),
                             e,
@@ -245,7 +245,7 @@ impl PublicRoots {
                         certs.extend(cached);
                         source = "embedded+cached";
                     } else {
-                        eprintln!(
+                        warnln!(
                             "{} failed to refresh public roots ({}); using embedded set",
                             "Warning:".yellow().bold(),
                             e
@@ -749,11 +749,10 @@ fn refresh_public_roots(proxy: &ProxyConfig, timeout: Duration, debug: bool) -> 
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        // `write_private_file` removes whatever sits at the path and creates
-        // the file fresh, so a symlink planted there is replaced rather than
-        // followed. The bundle is public data, but the reader refuses a cache
+        // `write_private_file` moves a new file over whatever sits at the path,
+        // so a symlink planted there is replaced rather than followed. The bundle is public data, but the reader refuses a cache
         // that group or others can write, and a umask of 002 would make it so.
-        match crate::convert::write_private_file(&path.to_string_lossy(), &pem) {
+        match crate::convert::write_private_file(&path.to_string_lossy(), &pem, crate::convert::OnExisting::Replace) {
             Ok(()) => debug_log!(debug, "Cached refreshed public roots to {}", path.display()),
             Err(e) => debug_log!(debug, "Could not cache public roots at {}: {}", path.display(), e),
         }

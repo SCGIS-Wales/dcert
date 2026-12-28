@@ -265,10 +265,10 @@ impl DcertMcpServer {
     /// Export the PEM certificate chain from an HTTPS endpoint.
     #[tool(
         title = "Export PEM Chain",
-        description = "Export the TLS certificate chain from an HTTPS endpoint as PEM text. Optionally saves to a file and can exclude expired certificates. Returns the PEM chain text. Supports mTLS and custom CA bundles.",
+        description = "Export the TLS certificate chain from an HTTPS endpoint as PEM text. Optionally saves to a file and can exclude expired certificates. Returns the PEM chain text. Supports mTLS and custom CA bundles. An existing output file is kept and the call fails unless `overwrite` is true.",
         annotations(
             read_only_hint = false,
-            destructive_hint = false,
+            destructive_hint = true,
             idempotent_hint = true,
             open_world_hint = true
         )
@@ -365,10 +365,10 @@ impl DcertMcpServer {
     /// Convert a PKCS12/PFX file to PEM certificate and key files.
     #[tool(
         title = "Convert PFX to PEM",
-        description = "Convert a PKCS12/PFX file to separate PEM files (cert.pem, key.pem, ca.pem). Extracts the certificate, private key, and any CA chain certificates.",
+        description = "Convert a PKCS12/PFX file to separate PEM files (cert.pem, key.pem, ca.pem). Extracts the certificate, private key, and any CA chain certificates. An existing output file is kept and the call fails unless `overwrite` is true.",
         annotations(
             read_only_hint = false,
-            destructive_hint = false,
+            destructive_hint = true,
             idempotent_hint = true,
             open_world_hint = false
         )
@@ -388,7 +388,7 @@ impl DcertMcpServer {
             return ok_error(e);
         }
 
-        let args = vec![
+        let mut args = vec![
             "convert",
             "--format",
             "json",
@@ -397,6 +397,9 @@ impl DcertMcpServer {
             "--output-dir",
             params.output_dir.as_str(),
         ];
+        if params.overwrite {
+            args.push("--force");
+        }
         // Pass password via env var to avoid exposure in process listings
         let env_vars = [("DCERT_CERT_PASSWORD", params.password.as_str())];
 
@@ -410,10 +413,10 @@ impl DcertMcpServer {
     /// Convert PEM certificate and key to a PKCS12/PFX file.
     #[tool(
         title = "Convert PEM to PFX",
-        description = "Convert PEM certificate and private key files to a PKCS12/PFX file. Optionally includes CA chain certificates.",
+        description = "Convert PEM certificate and private key files to a PKCS12/PFX file. Optionally includes CA chain certificates. An existing output file is kept and the call fails unless `overwrite` is true.",
         annotations(
             read_only_hint = false,
-            destructive_hint = false,
+            destructive_hint = true,
             idempotent_hint = true,
             open_world_hint = false
         )
@@ -450,6 +453,7 @@ impl DcertMcpServer {
             .value("key", Some(&params.key_path))
             .value("output", Some(&params.output_path))
             .value("ca", params.ca_path.as_deref())
+            .flag("force", params.overwrite)
             // The password travels in the environment, never in argv.
             .env("DCERT_CERT_PASSWORD", Some(params.password.as_str()));
         let (args, env) = b.into_parts();
@@ -463,10 +467,10 @@ impl DcertMcpServer {
     /// Create a PKCS12 keystore from a private key and certificate.
     #[tool(
         title = "Create PKCS12 Keystore",
-        description = "Create a PKCS12 keystore from PEM certificate and private key files. Java-compatible since JDK 9. Returns warnings when the cert PEM is missing the issuer chain or when the leaf cert is not first.",
+        description = "Create a PKCS12 keystore from PEM certificate and private key files. Java-compatible since JDK 9. Returns warnings when the cert PEM is missing the issuer chain or when the leaf cert is not first. An existing output file is kept and the call fails unless `overwrite` is true.",
         annotations(
             read_only_hint = false,
-            destructive_hint = false,
+            destructive_hint = true,
             idempotent_hint = true,
             open_world_hint = false
         )
@@ -494,7 +498,7 @@ impl DcertMcpServer {
             return ok_error(e);
         }
 
-        let args = vec![
+        let mut args = vec![
             "convert",
             "--format",
             "json",
@@ -508,6 +512,9 @@ impl DcertMcpServer {
             "--alias",
             params.alias.as_str(),
         ];
+        if params.overwrite {
+            args.push("--force");
+        }
         // Pass password via env var to avoid exposure in process listings
         let env_vars = [("DCERT_KEYSTORE_PASSWORD", params.password.as_str())];
 
@@ -521,10 +528,10 @@ impl DcertMcpServer {
     /// Create a new Certificate Signing Request (CSR) with a private key.
     #[tool(
         title = "Create CSR and Private Key",
-        description = "Create a PKCS#10 Certificate Signing Request (CSR) and private key. Supports RSA 4096 (default), RSA 2048, ECDSA P-256 (recommended modern), ECDSA P-384, and Ed25519 (modern EdDSA). Compliant with CA/B Forum Baseline Requirements, DigiCert, and X9 standards. OU fields can encode metadata identifiers (e.g., AppId:my-app-123) for internal PKI. Returns JSON with CSR details, key info, and file paths.",
+        description = "Create a PKCS#10 Certificate Signing Request (CSR) and private key. Supports RSA 4096 (default), RSA 2048, ECDSA P-256 (recommended modern), ECDSA P-384, and Ed25519 (modern EdDSA). Compliant with CA/B Forum Baseline Requirements, DigiCert, and X9 standards. OU fields can encode metadata identifiers (e.g., AppId:my-app-123) for internal PKI. Returns JSON with CSR details, key info, and file paths. An existing output file is kept and the call fails unless `overwrite` is true.",
         annotations(
             read_only_hint = false,
-            destructive_hint = false,
+            destructive_hint = true,
             idempotent_hint = false,
             open_world_hint = false
         )
@@ -597,6 +604,7 @@ impl DcertMcpServer {
             .value("email", params.email.as_deref())
             .repeat("san", &params.subject_alternative_names)
             .flag("encrypt-key", params.encrypt_key)
+            .flag("force", params.overwrite)
             // The passphrase travels in the environment, never in argv.
             .env(
                 "DCERT_KEY_PASSWORD",
@@ -950,10 +958,10 @@ impl DcertMcpServer {
     /// Create a PKCS12 truststore from CA certificates.
     #[tool(
         title = "Create PKCS12 Truststore",
-        description = "Create a PKCS12 truststore from CA certificate PEM files. Java-compatible since JDK 9. Bundles multiple CA certificates into a single truststore file. Returns warnings about leaf certs, duplicates, expired CAs, and CA-rotation cases (same subject, different fingerprint). Leaf (non CA) certificates are refused with a beginner friendly explanation, as in the CLI; set `allow_non_ca: true` to include them anyway.",
+        description = "Create a PKCS12 truststore from CA certificate PEM files. Java-compatible since JDK 9. Bundles multiple CA certificates into a single truststore file. Returns warnings about leaf certs, duplicates, expired CAs, and CA-rotation cases (same subject, different fingerprint). Leaf (non CA) certificates are refused with a beginner friendly explanation, as in the CLI; set `allow_non_ca: true` to include them anyway. An existing output file is kept and the call fails unless `overwrite` is true.",
         annotations(
             read_only_hint = false,
-            destructive_hint = false,
+            destructive_hint = true,
             idempotent_hint = true,
             open_world_hint = false
         )
@@ -993,6 +1001,7 @@ impl DcertMcpServer {
             .positional(&params.cert_paths)
             .value("output", Some(&params.output_path))
             .flag("allow-non-ca", params.allow_non_ca)
+            .flag("force", params.overwrite)
             // The password travels in the environment, never in argv.
             .env("DCERT_TRUSTSTORE_PASSWORD", Some(params.password.as_str()));
         let (args, env_refs) = b.into_parts();

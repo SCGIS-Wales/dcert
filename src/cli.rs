@@ -1,7 +1,9 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use openssl::ssl::SslVersion;
+use std::ffi::OsString;
 
 pub use crate::secret::Secret;
+pub use crate::term::ColorChoice;
 
 /// Return the version string for `--version` output.
 ///
@@ -39,6 +41,8 @@ pub mod exit_code {
     pub const POLICY_NON_CONFORMANT: i32 = 9;
     /// `dcert policy test --strict`: no check failed but some could not run.
     pub const POLICY_INCONCLUSIVE: i32 = 10;
+    /// Ended by Ctrl+C (128 + SIGINT, the Unix convention).
+    pub const INTERRUPTED: i32 = 130;
 }
 
 // -- Value enums --
@@ -260,8 +264,24 @@ pub fn dcert_long_version() -> &'static str {
   dcert convert pfx-to-pem cert.pfx --password secret
   dcert csr create --cn www.example.com      Generate CSR + private key
   dcert verify-key cert.pem --key key.pem    Verify key matches certificate
-  dcert vault issue --cn app.example.com     Issue cert from Vault PKI")]
+  dcert vault issue --cn app.example.com     Issue cert from Vault PKI
+
+\x1b[1mExit codes:\x1b[0m
+  0    success                          6    client certificate error or required
+  1    expiry warning, strict warnings  7    private key does not match
+  2    error, usage error included      8    revocation check inconclusive
+  3    TLS verification failed          9    policy test: not conformant
+  4    a certificate has expired        10   policy test --strict: inconclusive
+  5    a certificate is revoked         130  interrupted (Ctrl+C)")]
 pub struct Cli {
+    /// When to use colour; `auto` colours a stream that is a terminal and honours NO_COLOR and TERM=dumb
+    #[arg(long, global = true, value_enum, value_name = "WHEN", default_value_t)]
+    pub color: ColorChoice,
+
+    /// Silence notes and warnings on stderr; errors are still printed
+    #[arg(short, long, global = true)]
+    pub quiet: bool,
+
     #[command(subcommand)]
     pub command: Command,
 }
@@ -307,6 +327,33 @@ pub enum Command {
     /// Inspect the catalogue of named TLS security policies (AWS, Mozilla)
     #[command(name = "policy")]
     Policy(PolicyArgs),
+
+    /// Print a shell completion script
+    #[command(
+        name = "completions",
+        after_help = "\x1b[1mExamples:\x1b[0m
+  dcert completions bash > ~/.local/share/bash-completion/completions/dcert
+  dcert completions zsh > ~/.zfunc/_dcert
+  dcert completions fish > ~/.config/fish/completions/dcert.fish"
+    )]
+    Completions {
+        /// The shell to generate for
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
+
+    /// Print a manual page (roff), for the whole tool or one command
+    #[command(
+        name = "man",
+        after_help = "\x1b[1mExamples:\x1b[0m
+  dcert man > dcert.1 && man ./dcert.1
+  dcert man vault renew > dcert-vault-renew.1"
+    )]
+    Man {
+        /// The command to describe, e.g. `check` or `vault renew`
+        #[arg(value_name = "COMMAND")]
+        command: Vec<String>,
+    },
 }
 
 /// `dcert policy` arguments.
@@ -559,27 +606,54 @@ pub enum KbMode {
     },
 }
 
-/// Known subcommand names for backward-compatible default routing.
-pub const KNOWN_SUBCOMMANDS: &[&str] = &[
-    "check",
-    "c",
-    "convert",
-    "verify-key",
-    "vk",
-    "csr",
-    "vault",
-    "help",
-    "--help",
-    "-h",
-    "--version",
-    "-V",
-    "diagnose",
-    "dx",
-    "kb",
-    "ciphers",
-    "tls-scan",
-    "policy",
-];
+/// Position of the first argument that is not one of the global options, which
+/// may come before the subcommand. `None` when nothing else was given.
+pub fn first_argument(args: &[OsString]) -> Option<usize> {
+    let mut at = 1;
+    while let Some(arg) = args.get(at) {
+        match arg.to_str() {
+            Some("--color") => at += 2,
+            Some("-q" | "--quiet") => at += 1,
+            Some(a) if a.starts_with("--color=") => at += 1,
+            _ => return Some(at),
+        }
+    }
+    None
+}
+
+/// Whether `name` is a subcommand or an alias of one. Read from clap, so a
+/// new subcommand needs no second list.
+fn is_subcommand(name: &str) -> bool {
+    use clap::CommandFactory;
+    name == "help"
+        || Cli::command()
+            .get_subcommands()
+            .any(|c| c.get_name() == name || c.get_all_aliases().any(|a| a == name))
+}
+
+/// Insert `check` where the command was left out (`dcert example.com`).
+///
+/// Only an argument that can be a target gets it: an option, `-`, an existing
+/// path, a URL, or a name with a dot, a port or a path separator. A lone word
+/// is left for clap, which reports a mistyped subcommand and suggests the
+/// right one.
+pub fn default_to_check(mut args: Vec<OsString>) -> Vec<OsString> {
+    let Some(at) = first_argument(&args) else {
+        return args;
+    };
+    let is_target = match args[at].to_str() {
+        // Not text: `check` reports it as an invalid target.
+        None => true,
+        Some("-h" | "--help" | "-V" | "--version") => false,
+        Some(a) if a.starts_with('-') => true,
+        Some(a) if is_subcommand(a) => false,
+        Some(a) => a.contains(['.', ':', '/', '\\']) || std::path::Path::new(a).exists(),
+    };
+    if is_target {
+        args.insert(at, OsString::from("check"));
+    }
+    args
+}
 
 // -- Check subcommand (default) --
 
@@ -593,6 +667,8 @@ pub const KNOWN_SUBCOMMANDS: &[&str] = &[
   dcert check example.com --watch 60             Re-check every 60 seconds
   dcert check example.com --check-revocation     OCSP revocation check
   dcert check smtp.gmail.com --starttls smtp     Inspect mail server certificate
+  dcert check --jobs 8 a.com b.com c.com         Probe eight targets at a time
+  dcert check --schema                           JSON schema of the output
   cat cert.pem | dcert check -                   Read PEM from stdin")]
 pub struct CheckArgs {
     /// Path(s) to PEM file(s) or HTTPS URL(s). Use '-' to read targets from stdin (one per line)
@@ -637,6 +713,19 @@ pub struct CheckArgs {
     /// output (printed after the report, or `pem_data` in JSON and YAML)
     #[arg(long, value_name = "PATH|-")]
     pub export_pem: Option<String>,
+
+    /// Replace the --export-pem file when it exists
+    #[arg(long)]
+    pub force: bool,
+
+    /// Targets probed at the same time; results keep the order of the targets
+    #[arg(long, value_name = "N", default_value_t = crate::limits::DEFAULT_JOBS,
+          value_parser = clap::value_parser!(u64).range(crate::limits::JOBS_RANGE))]
+    pub jobs: u64,
+
+    /// Print the JSON schema of the `--format json` output and exit
+    #[arg(long, conflicts_with = "targets")]
+    pub schema: bool,
 
     /// Exclude expired or invalid certificates from export (only with --export-pem)
     #[arg(long)]
@@ -791,6 +880,9 @@ pub enum ConvertMode {
         /// Output directory for PEM files (cert.pem, key.pem, ca.pem)
         #[arg(short, long, default_value = crate::limits::DEFAULT_OUTPUT_DIR)]
         output_dir: String,
+        /// Replace output files that exist
+        #[arg(long)]
+        force: bool,
     },
 
     /// Convert PEM certificate + key to PKCS12/PFX file
@@ -811,6 +903,9 @@ pub enum ConvertMode {
         /// Additional CA certificate PEM file to include in the chain
         #[arg(long)]
         ca: Option<String>,
+        /// Replace output files that exist
+        #[arg(long)]
+        force: bool,
     },
 
     /// Create a PKCS12 keystore from a private key + certificate (Java-compatible since JDK 9)
@@ -831,6 +926,9 @@ pub enum ConvertMode {
         /// Alias for the key entry
         #[arg(long, default_value = crate::limits::DEFAULT_KEYSTORE_ALIAS)]
         alias: String,
+        /// Replace output files that exist
+        #[arg(long)]
+        force: bool,
         /// Print a beginner primer explaining what a keystore is before
         /// creating it. Aimed at users new to Java keystore/truststore
         /// concepts (e.g. external partners receiving a CA rotation request).
@@ -862,6 +960,9 @@ pub enum ConvertMode {
         /// why you want a leaf in your truststore.
         #[arg(long)]
         allow_non_ca: bool,
+        /// Replace output files that exist
+        #[arg(long)]
+        force: bool,
         /// Print a beginner primer explaining what a truststore is, what
         /// belongs in it, and how to rotate CAs safely. Useful when handing
         /// instructions to external partners who are unfamiliar with Java
@@ -992,6 +1093,10 @@ pub struct CsrCreateArgs {
     #[arg(long)]
     pub key_out: Option<String>,
 
+    /// Replace output files that exist
+    #[arg(long)]
+    pub force: bool,
+
     /// Output format for result summary
     #[arg(short, long, value_enum, default_value_t = OutputFormat::Pretty)]
     pub format: OutputFormat,
@@ -1038,9 +1143,9 @@ pub struct VaultArgs {
     #[arg(long, global = true)]
     pub debug: bool,
 
-    /// Authentication method: "token" (default), "ldap", or "approle"
-    #[arg(long, global = true, value_name = "METHOD", default_value = crate::limits::DEFAULT_VAULT_AUTH_METHOD)]
-    pub auth_method: String,
+    /// Authentication method
+    #[arg(long, global = true, value_enum, value_name = "METHOD", default_value = crate::limits::DEFAULT_VAULT_AUTH_METHOD)]
+    pub auth_method: crate::vault::VaultAuthMethod,
 
     /// LDAP username (required when auth_method is "ldap"). Also: DCERT_LDAP_USERNAME
     #[arg(
@@ -1149,7 +1254,7 @@ pub struct VaultIssueArgs {
     pub role: Option<String>,
 
     /// Vault PKI mount point
-    #[arg(long, default_value = crate::limits::DEFAULT_VAULT_PKI_MOUNT)]
+    #[arg(long, env = "DCERT_VAULT_PKI_MOUNT", default_value = crate::limits::DEFAULT_VAULT_PKI_MOUNT)]
     pub mount: String,
 
     /// Output file base name (without extension). Defaults to sanitised CN.
@@ -1172,6 +1277,14 @@ pub struct VaultIssueArgs {
     #[arg(long, default_value_t = crate::limits::DEFAULT_KV_VERSION,
           value_parser = clap::value_parser!(u8).range(1..=2))]
     pub kv_version: u8,
+
+    /// Replace output files that exist
+    #[arg(long)]
+    pub force: bool,
+
+    /// Replace a secret that exists in Vault KV without asking
+    #[arg(short, long)]
+    pub yes: bool,
 }
 
 #[derive(Args, Debug)]
@@ -1201,7 +1314,7 @@ pub struct VaultSignArgs {
     pub role: Option<String>,
 
     /// Vault PKI mount point
-    #[arg(long, default_value = crate::limits::DEFAULT_VAULT_PKI_MOUNT)]
+    #[arg(long, env = "DCERT_VAULT_PKI_MOUNT", default_value = crate::limits::DEFAULT_VAULT_PKI_MOUNT)]
     pub mount: String,
 
     /// Output file base name
@@ -1224,6 +1337,14 @@ pub struct VaultSignArgs {
     #[arg(long, default_value_t = crate::limits::DEFAULT_KV_VERSION,
           value_parser = clap::value_parser!(u8).range(1..=2))]
     pub kv_version: u8,
+
+    /// Replace output files that exist
+    #[arg(long)]
+    pub force: bool,
+
+    /// Replace a secret that exists in Vault KV without asking
+    #[arg(short, long)]
+    pub yes: bool,
 }
 
 #[derive(Args, Debug)]
@@ -1237,14 +1358,22 @@ pub struct VaultRevokeArgs {
     pub cert_file: Option<String>,
 
     /// Vault PKI mount point
-    #[arg(long, default_value = crate::limits::DEFAULT_VAULT_PKI_MOUNT)]
+    #[arg(long, env = "DCERT_VAULT_PKI_MOUNT", default_value = crate::limits::DEFAULT_VAULT_PKI_MOUNT)]
     pub mount: String,
+
+    /// Revoke without asking (needed without a terminal)
+    #[arg(short, long)]
+    pub yes: bool,
+
+    /// Output format
+    #[arg(short, long, value_enum, default_value_t = OutputFormat::Pretty)]
+    pub format: OutputFormat,
 }
 
 #[derive(Args, Debug)]
 pub struct VaultListArgs {
     /// Vault PKI mount point
-    #[arg(long, default_value = crate::limits::DEFAULT_VAULT_PKI_MOUNT)]
+    #[arg(long, env = "DCERT_VAULT_PKI_MOUNT", default_value = crate::limits::DEFAULT_VAULT_PKI_MOUNT)]
     pub mount: String,
 
     /// Output format
@@ -1266,6 +1395,10 @@ pub struct VaultListArgs {
     /// Export results to a file (JSON, CSV, or XLSX based on extension)
     #[arg(long, value_name = "FILE")]
     pub export: Option<String>,
+
+    /// Replace the --export file when it exists
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Args, Debug)]
@@ -1293,6 +1426,14 @@ pub struct VaultStoreArgs {
     #[arg(long, default_value_t = crate::limits::DEFAULT_KV_VERSION,
           value_parser = clap::value_parser!(u8).range(1..=2))]
     pub kv_version: u8,
+
+    /// Replace a secret that exists in Vault KV without asking
+    #[arg(short, long)]
+    pub yes: bool,
+
+    /// Output format
+    #[arg(short, long, value_enum, default_value_t = OutputFormat::Pretty)]
+    pub format: OutputFormat,
 }
 
 #[derive(Args, Debug)]
@@ -1328,7 +1469,7 @@ pub struct VaultRenewArgs {
     pub role: Option<String>,
 
     /// Vault PKI mount point
-    #[arg(long, default_value = crate::limits::DEFAULT_VAULT_PKI_MOUNT)]
+    #[arg(long, env = "DCERT_VAULT_PKI_MOUNT", default_value = crate::limits::DEFAULT_VAULT_PKI_MOUNT)]
     pub mount: String,
 
     /// TTL for the new certificate
@@ -1359,6 +1500,10 @@ pub struct VaultRenewArgs {
     /// Output format
     #[arg(short, long, value_enum, default_value_t = OutputFormat::Pretty)]
     pub format: OutputFormat,
+
+    /// Replace the stored certificate and key without asking (needed without a terminal)
+    #[arg(short, long)]
+    pub yes: bool,
 }
 
 // -- Helper functions --
@@ -1375,11 +1520,24 @@ fn parse_body_limit(s: &str) -> Result<usize, String> {
     Ok(n)
 }
 
+/// Whether a target that does not exist was meant as a file: it has a path
+/// separator, or ends like a certificate or key file.
+fn looks_like_file(s: &str) -> bool {
+    const EXTENSIONS: [&str; 8] = ["pem", "crt", "cer", "der", "key", "csr", "p12", "pfx"];
+    s.contains(['/', '\\'])
+        || std::path::Path::new(s)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| EXTENSIONS.iter().any(|known| e.eq_ignore_ascii_case(known)))
+}
+
 pub fn validate_target(s: &str) -> Result<String, String> {
     if s == "-" || s.starts_with("https://") || std::path::Path::new(s).exists() {
         Ok(s.to_string())
     } else if let Some(rest) = s.strip_prefix("http://") {
         Err(format!("HTTP is not supported. Did you mean https://{rest}?"))
+    } else if !s.contains("://") && looks_like_file(s) {
+        Err(format!("file not found: '{s}'"))
     } else if looks_like_hostname(s) {
         // Bare hostname like "www.google.com" or "10.0.0.1:8443"
         Ok(format!("https://{s}"))
@@ -1571,14 +1729,80 @@ mod tests {
     // Subcommand backward-compat tests
     // ---------------------------------------------------------------
 
+    /// `args` after routing, without the program name.
+    fn routed(args: &[&str]) -> Vec<String> {
+        let args = std::iter::once("dcert").chain(args.iter().copied()).map(OsString::from);
+        default_to_check(args.collect())
+            .into_iter()
+            .skip(1)
+            .map(|a| a.into_string().unwrap())
+            .collect()
+    }
+
     #[test]
-    fn test_known_subcommands_list() {
-        assert!(KNOWN_SUBCOMMANDS.contains(&"check"));
-        assert!(KNOWN_SUBCOMMANDS.contains(&"convert"));
-        assert!(KNOWN_SUBCOMMANDS.contains(&"verify-key"));
-        assert!(KNOWN_SUBCOMMANDS.contains(&"vk"));
-        assert!(KNOWN_SUBCOMMANDS.contains(&"csr"));
-        assert!(KNOWN_SUBCOMMANDS.contains(&"help"));
+    fn every_subcommand_and_alias_is_routed_as_itself() {
+        use clap::CommandFactory;
+        let command = Cli::command();
+        let names: Vec<&str> = command
+            .get_subcommands()
+            .flat_map(|c| std::iter::once(c.get_name()).chain(c.get_all_aliases()))
+            .collect();
+        assert!(names.contains(&"vk") && names.contains(&"completions"), "{names:?}");
+        for name in names.into_iter().chain(["help", "--help", "-h", "--version", "-V"]) {
+            assert_eq!(routed(&[name]), [name]);
+        }
+    }
+
+    #[test]
+    fn a_target_gets_the_check_command() {
+        for target in [
+            "example.com",
+            "localhost:8443",
+            "https://x",
+            "-",
+            "./a",
+            "Cargo.toml",
+            "tests",
+        ] {
+            assert_eq!(routed(&[target]), ["check", target]);
+        }
+        assert_eq!(routed(&["-f", "json", "x.com"]), ["check", "-f", "json", "x.com"]);
+    }
+
+    #[test]
+    fn a_lone_word_is_left_for_clap_to_report() {
+        assert_eq!(routed(&["verfy-key", "x"]), ["verfy-key", "x"]);
+        assert_eq!(routed(&["localhost"]), ["localhost"]);
+    }
+
+    #[test]
+    fn global_options_may_come_first() {
+        assert_eq!(
+            routed(&["--color", "never", "-q", "example.com"]),
+            ["--color", "never", "-q", "check", "example.com"]
+        );
+        assert_eq!(
+            routed(&["--color=never", "kb", "list"]),
+            ["--color=never", "kb", "list"]
+        );
+        assert_eq!(routed(&["--quiet"]), ["--quiet"]);
+    }
+
+    #[test]
+    fn a_missing_file_is_never_a_hostname() {
+        for file in [
+            "server.pem",
+            "Server.CRT",
+            "certs/leaf",
+            r"certs\leaf",
+            "store.p12",
+            "/nonexistent/x",
+        ] {
+            let err = validate_target(file).unwrap_err();
+            assert!(err.contains("file not found") && !err.contains("https://"), "{err}");
+        }
+        assert_eq!(validate_target("localhost").unwrap(), "https://localhost");
+        assert_eq!(validate_target("pem.example").unwrap(), "https://pem.example");
     }
 
     #[test]

@@ -209,3 +209,29 @@ def test_env_table_of_the_repository_is_current() -> None:
     config = cdc.ROOT / "python" / "dcert-mcp" / "src" / "dcert_mcp" / "config.yaml"
     forwarded = cdc.load(config)["subprocess"]["passthrough_env"]
     assert cdc.check_env_table(cdc.env_table(readme.read_text(encoding="utf-8")), forwarded) == []
+
+
+def test_exit_code_table_must_match_the_constants() -> None:
+    source = (
+        "pub mod exit_code {\n    /// Fine.\n    pub const SUCCESS: i32 = 0;\n"
+        "    pub const ERROR: i32 = 2;\n}\n\n    pub const OTHER: i32 = 7;\n"
+    )
+    readme = (
+        "### Exit codes\n\n| Code | M |\n|---|---|\n| 0 | ok |\n| 2 | error |\n\n"
+        "## Next\n| 5 | x |\n"
+    )
+    assert cdc.exit_code_problems(source, readme) == []
+    added = source.replace("i32 = 2;", "i32 = 2;\n    pub const NEW: i32 = 11;")
+    assert cdc.exit_code_problems(added, readme) == [
+        "exit code 11 (NEW) has no row in the README table"
+    ]
+    assert cdc.exit_code_problems(source, readme.replace("| 2 |", "| 3 |")) == [
+        "exit code 2 (ERROR) has no row in the README table",
+        "the README table lists exit code 3, which does not exist",
+    ]
+
+
+def test_exit_code_table_of_the_repository() -> None:
+    source = (cdc.ROOT / "src" / "cli.rs").read_text(encoding="utf-8")
+    readme = (cdc.ROOT / "README.md").read_text(encoding="utf-8")
+    assert cdc.exit_code_problems(source, readme) == []

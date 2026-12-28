@@ -38,6 +38,16 @@ on any branch, and above all on `main`, must be attributed to api-py alone.
   The only name that may appear is api-py (plus GitHub's own web-flow
   committer on squash merges, which GitHub does not count as a contributor).
 
+## Commit and pull request titles choose the version
+
+The squash commit title of a pull request decides the next version
+(`scripts/ci/release_paths.py`):
+
+- `feat!: ...`, `fix!: ...` or a `BREAKING CHANGE:` footer: major. Use it when a
+  script that worked before can fail or gives another result.
+- `feat: ...`: minor.
+- anything else (`fix:`, `docs:`, `chore:` ...): patch.
+
 ## Project notes
 
 - Rust CLI and MCP server in `src/` (`dcert`, `dcert-mcp`). Two PyPI projects:
@@ -48,6 +58,8 @@ on any branch, and above all on `main`, must be attributed to api-py alone.
 - Local checks before pushing: `cargo fmt --check`,
   `cargo clippy --all-targets -- -D warnings`, `cargo test`, the same two with
   `--features mcp` (the MCP server), `python scripts/check_cli_deps.py`,
+  `python scripts/check_capped_reads.py`, `python scripts/check_display_safe.py`,
+  `python scripts/check_docs_commands.py exit-codes`,
   `python -m pytest scripts -q`, and in `python/dcert-mcp`:
   `ruff check src tests ../../scripts`, `ruff format --check src tests ../../scripts`,
   `mypy`, `pytest`.

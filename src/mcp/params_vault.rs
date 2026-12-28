@@ -294,12 +294,9 @@ pub(crate) fn effective_skip_verify(requested: Option<bool>) -> Result<bool, Str
 pub(crate) async fn vault_authenticate(vault_params: &VaultParams) -> Result<zeroize::Zeroizing<String>, String> {
     use dcert::vault::{VaultAuthMethod, VaultLogin, VaultTlsSettings};
 
-    let method: VaultAuthMethod = vault_params
-        .auth_method
-        .as_deref()
-        .unwrap_or("token")
-        .parse()
-        .map_err(|e: anyhow::Error| e.to_string())?;
+    let method =
+        <VaultAuthMethod as clap::ValueEnum>::from_str(vault_params.auth_method.as_deref().unwrap_or("token"), false)
+            .map_err(|e| format!("Invalid auth_method: {e}"))?;
     let vault_addr = vault_params
         .resolve_addr()
         .ok_or_else(|| "vault_addr is required for authentication".to_string())?;
@@ -427,6 +424,13 @@ pub(crate) struct VaultIssueParams {
     /// Vault KV version (1 or 2) for --store-path
     #[serde(default = "default_kv_version")]
     pub(crate) kv_version: u8,
+    /// Replace output files that already exist (default: false, the call fails)
+    #[serde(default)]
+    pub(crate) overwrite: bool,
+    /// Replace the secret that already exists at the KV path (default: false,
+    /// the call fails and no certificate is issued)
+    #[serde(default)]
+    pub(crate) confirm_overwrite: bool,
     /// Vault connection and authentication parameters
     #[serde(flatten, default)]
     pub(crate) vault: VaultParams,
@@ -464,6 +468,13 @@ pub(crate) struct VaultSignParams {
     /// Vault KV version (1 or 2) for --store-path
     #[serde(default = "default_kv_version")]
     pub(crate) kv_version: u8,
+    /// Replace output files that already exist (default: false, the call fails)
+    #[serde(default)]
+    pub(crate) overwrite: bool,
+    /// Replace the secret that already exists at the KV path (default: false,
+    /// the call fails and no certificate is issued)
+    #[serde(default)]
+    pub(crate) confirm_overwrite: bool,
     /// Vault connection and authentication parameters
     #[serde(flatten, default)]
     pub(crate) vault: VaultParams,
@@ -504,6 +515,9 @@ pub(crate) struct VaultListParams {
     /// Export results to a file (JSON, CSV, or XLSX based on extension)
     #[serde(default)]
     pub(crate) export: Option<String>,
+    /// Replace an export file that already exists (default: false, the call fails)
+    #[serde(default)]
+    pub(crate) overwrite: bool,
     /// Vault connection and authentication parameters
     #[serde(flatten, default)]
     pub(crate) vault: VaultParams,
@@ -527,6 +541,10 @@ pub(crate) struct VaultStoreParams {
     /// Vault KV version (1 or 2)
     #[serde(default = "default_kv_version")]
     pub(crate) kv_version: u8,
+    /// Replace the secret that already exists at the KV path (default: false,
+    /// the call fails)
+    #[serde(default)]
+    pub(crate) confirm_overwrite: bool,
     /// Vault connection and authentication parameters
     #[serde(flatten, default)]
     pub(crate) vault: VaultParams,
@@ -580,6 +598,10 @@ pub(crate) struct VaultRenewParams {
     /// Additional IP Subject Alternative Names
     #[serde(default)]
     pub(crate) ip_sans: Vec<String>,
+    /// Replace the stored certificate and key, which a renewal always does (default: false,
+    /// the call fails and no certificate is issued)
+    #[serde(default)]
+    pub(crate) confirm_overwrite: bool,
     /// Vault connection and authentication parameters
     #[serde(flatten, default)]
     pub(crate) vault: VaultParams,

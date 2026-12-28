@@ -48,10 +48,12 @@ struct PkiArgs<'a> {
     output: Option<&'a str>,
     store_path: Option<&'a str>,
     kv_version: u8,
+    overwrite: bool,
+    confirm_overwrite: bool,
 }
 
-/// `--role`, `--san`, `--ip-san`, `--output` and, when a store path is
-/// given, `--store-path` with its `--kv-version`.
+/// `--role`, `--san`, `--ip-san`, `--output`, `--force`, `--yes` and, when a
+/// store path is given, `--store-path` with its `--kv-version`.
 impl ToCliArgs for PkiArgs<'_> {
     fn write_args<'a>(&'a self, out: &mut ArgBuilder<'a>) {
         out.value("role", self.role)
@@ -59,7 +61,9 @@ impl ToCliArgs for PkiArgs<'_> {
             .repeat("ip-san", self.ip_sans)
             .value("output", self.output)
             .value("store-path", self.store_path)
-            .value("kv-version", self.store_path.map(|_| self.kv_version));
+            .value("kv-version", self.store_path.map(|_| self.kv_version))
+            .flag("force", self.overwrite)
+            .flag("yes", self.confirm_overwrite);
     }
 }
 
@@ -72,10 +76,10 @@ impl DcertMcpServer {
     /// Issue a new TLS certificate from HashiCorp Vault PKI.
     #[tool(
         title = "Vault: Issue Certificate",
-        description = "Issue a new TLS certificate from HashiCorp Vault PKI. Generates a private key and certificate signed by the Vault PKI CA. Supports DNS and IP SANs, configurable TTL, PEM or PFX output, and optional KV storage. Requires Vault connectivity (vault_addr + authentication). Supports token, LDAP, and AppRole auth methods.",
+        description = "Issue a new TLS certificate from HashiCorp Vault PKI. Generates a private key and certificate signed by the Vault PKI CA. Supports DNS and IP SANs, configurable TTL, PEM or PFX output, and optional KV storage. Requires Vault connectivity (vault_addr + authentication). Supports token, LDAP, and AppRole auth methods. An existing output file is kept and the call fails unless `overwrite` is true. An existing secret at the KV path is kept, and nothing is issued, unless `confirm_overwrite` is true.",
         annotations(
             read_only_hint = false,
-            destructive_hint = false,
+            destructive_hint = true,
             idempotent_hint = false,
             open_world_hint = true
         )
@@ -115,6 +119,8 @@ impl DcertMcpServer {
             output: params.output.as_deref(),
             store_path: params.store_path.as_deref(),
             kv_version: params.kv_version,
+            overwrite: params.overwrite,
+            confirm_overwrite: params.confirm_overwrite,
         };
         let mut b = ArgBuilder::new();
         b.positional(["issue"])
@@ -136,10 +142,10 @@ impl DcertMcpServer {
     /// Sign a Certificate Signing Request (CSR) using Vault PKI.
     #[tool(
         title = "Vault: Sign CSR",
-        description = "Sign a Certificate Signing Request (CSR) using HashiCorp Vault PKI. Takes a PEM-encoded CSR file and returns a signed certificate with the full CA chain. Supports CN override, SANs, and optional KV storage. Requires Vault connectivity. Supports token, LDAP, and AppRole auth methods.",
+        description = "Sign a Certificate Signing Request (CSR) using HashiCorp Vault PKI. Takes a PEM-encoded CSR file and returns a signed certificate with the full CA chain. Supports CN override, SANs, and optional KV storage. Requires Vault connectivity. Supports token, LDAP, and AppRole auth methods. An existing output file is kept and the call fails unless `overwrite` is true. An existing secret at the KV path is kept, and nothing is issued, unless `confirm_overwrite` is true.",
         annotations(
             read_only_hint = false,
-            destructive_hint = false,
+            destructive_hint = true,
             idempotent_hint = false,
             open_world_hint = true
         )
@@ -181,6 +187,8 @@ impl DcertMcpServer {
             output: params.output.as_deref(),
             store_path: params.store_path.as_deref(),
             kv_version: params.kv_version,
+            overwrite: params.overwrite,
+            confirm_overwrite: params.confirm_overwrite,
         };
         let mut b = ArgBuilder::new();
         b.positional(["sign"])
@@ -201,7 +209,7 @@ impl DcertMcpServer {
     /// Revoke a certificate in Vault PKI by serial number or PEM file.
     #[tool(
         title = "Vault: Revoke Certificate",
-        description = "Revoke a TLS certificate in HashiCorp Vault PKI. Specify either the serial number (hex) or a PEM certificate file path. The certificate is added to the CRL. Requires Vault connectivity. Supports token, LDAP, and AppRole auth methods.",
+        description = "Revoke a TLS certificate in HashiCorp Vault PKI. Specify either the serial number (hex) or a PEM certificate file path. The certificate is added to the CRL, which cannot be undone. Requires Vault connectivity. Supports token, LDAP, and AppRole auth methods.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -236,7 +244,10 @@ impl DcertMcpServer {
         b.positional(["revoke"])
             .value("mount", Some(&params.mount))
             .value("serial", params.serial.as_deref())
-            .value("cert-file", params.cert_file.as_deref());
+            .value("cert-file", params.cert_file.as_deref())
+            .value("format", Some("json"))
+            // The tool call is the request; the client approves the tool.
+            .flag("yes", true);
         let (args, _) = b.into_parts();
         reply(
             run_dcert_vault(args, &params.vault, &self.config, &[]).await,
@@ -248,10 +259,10 @@ impl DcertMcpServer {
     /// List all certificates issued by Vault PKI.
     #[tool(
         title = "Vault: List Certificates",
-        description = "List all certificates issued by HashiCorp Vault PKI with optional filtering by expired/valid status. Supports export to JSON, CSV, or XLSX files. Returns serial numbers, common names, expiry dates, and status. Requires Vault connectivity. Supports token, LDAP, and AppRole auth methods.",
+        description = "List all certificates issued by HashiCorp Vault PKI with optional filtering by expired/valid status. Supports export to JSON, CSV, or XLSX files. Returns serial numbers, common names, expiry dates, and status. Requires Vault connectivity. Supports token, LDAP, and AppRole auth methods. An existing export file is kept and the call fails unless `overwrite` is true.",
         annotations(
-            read_only_hint = true,
-            destructive_hint = false,
+            read_only_hint = false,
+            destructive_hint = true,
             idempotent_hint = true,
             open_world_hint = true
         )
@@ -280,7 +291,8 @@ impl DcertMcpServer {
             .flag("show-details", params.show_details)
             .flag("expired-only", params.expired_only)
             .flag("valid-only", params.valid_only)
-            .value("export", params.export.as_deref());
+            .value("export", params.export.as_deref())
+            .flag("force", params.overwrite);
         let (args, _) = b.into_parts();
         reply(
             run_dcert_vault(args, &params.vault, &self.config, &[]).await,
@@ -292,10 +304,10 @@ impl DcertMcpServer {
     /// Store a local certificate and private key in Vault KV.
     #[tool(
         title = "Vault: Store Certificate",
-        description = "Store a local PEM certificate and private key in HashiCorp Vault KV secret store. Supports KV v1 and v2. Configurable key names for the certificate and private key within the secret. Requires Vault connectivity. Supports token, LDAP, and AppRole auth methods.",
+        description = "Store a local PEM certificate and private key in HashiCorp Vault KV secret store. Supports KV v1 and v2. Configurable key names for the certificate and private key within the secret. Requires Vault connectivity. Supports token, LDAP, and AppRole auth methods. An existing secret is kept and the call fails unless `confirm_overwrite` is true.",
         annotations(
             read_only_hint = false,
-            destructive_hint = false,
+            destructive_hint = true,
             idempotent_hint = true,
             open_world_hint = true
         )
@@ -329,7 +341,9 @@ impl DcertMcpServer {
             .positional([&params.path])
             .value("cert-key", Some(&params.cert_key))
             .value("key-key", Some(&params.key_key))
-            .value("kv-version", Some(params.kv_version));
+            .value("kv-version", Some(params.kv_version))
+            .value("format", Some("json"))
+            .flag("yes", params.confirm_overwrite);
         let (args, _) = b.into_parts();
 
         reply(
@@ -372,7 +386,8 @@ impl DcertMcpServer {
         b.positional(["validate", params.path.as_str()])
             .value("cert-key", Some(&params.cert_key))
             .value("key-key", Some(&params.key_key))
-            .value("kv-version", Some(params.kv_version));
+            .value("kv-version", Some(params.kv_version))
+            .value("format", Some("json"));
         let (args, _) = b.into_parts();
 
         reply(
@@ -385,10 +400,10 @@ impl DcertMcpServer {
     /// Renew an existing certificate in Vault KV by re-issuing from Vault PKI.
     #[tool(
         title = "Vault: Renew Certificate",
-        description = "Renew a TLS certificate stored in HashiCorp Vault KV by re-issuing from Vault PKI. Reads the existing cert to preserve CN and SANs, issues a new cert with a fresh TTL, and updates the KV secret. Optionally override SANs. Requires Vault connectivity. Supports token, LDAP, and AppRole auth methods.",
+        description = "Renew a TLS certificate stored in HashiCorp Vault KV by re-issuing from Vault PKI. Reads the existing cert to preserve CN and SANs, issues a new cert with a fresh TTL, and updates the KV secret. Optionally override SANs. Requires Vault connectivity. Supports token, LDAP, and AppRole auth methods. A renewal replaces the stored certificate and key, so it needs `confirm_overwrite: true`; without it nothing is issued.",
         annotations(
             read_only_hint = false,
-            destructive_hint = false,
+            destructive_hint = true,
             idempotent_hint = false,
             open_world_hint = true
         )
@@ -423,6 +438,8 @@ impl DcertMcpServer {
             output: None,
             store_path: None,
             kv_version: params.kv_version,
+            overwrite: false,
+            confirm_overwrite: params.confirm_overwrite,
         };
         let mut b = ArgBuilder::new();
         b.positional(["renew", params.path.as_str()])
@@ -431,6 +448,7 @@ impl DcertMcpServer {
             .value("cert-key", Some(&params.cert_key))
             .value("key-key", Some(&params.key_key))
             .value("kv-version", Some(params.kv_version))
+            .value("format", Some("json"))
             .extend(&pki);
         let (args, _) = b.into_parts();
         reply(

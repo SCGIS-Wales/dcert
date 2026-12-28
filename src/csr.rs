@@ -7,7 +7,7 @@ use openssl::rsa::Rsa;
 use openssl::x509::extension::SubjectAlternativeName;
 use openssl::x509::{X509Name, X509NameBuilder, X509NameRef, X509Req, X509ReqBuilder};
 
-use crate::convert::{write_private_file, write_public_file};
+use crate::convert::{OnExisting, check_output_path, write_private_file, write_public_file};
 use crate::secret::Secret;
 
 // ---------------------------------------------------------------------------
@@ -135,7 +135,30 @@ pub struct CsrValidationResult {
 // ---------------------------------------------------------------------------
 
 /// Generate a private key and CSR, writing them to the specified files.
-pub fn create_csr(opts: &CsrCreateOptions, csr_path: &str, key_path: &str) -> Result<CsrCreateResult> {
+///
+/// Both destinations and the passphrase are checked before a key is
+/// generated, and the key is written first: a CSR whose key was lost is of no
+/// use to anyone.
+pub fn create_csr(
+    opts: &CsrCreateOptions,
+    csr_path: &str,
+    key_path: &str,
+    on_existing: OnExisting,
+) -> Result<CsrCreateResult> {
+    for path in [csr_path, key_path] {
+        check_output_path(std::path::Path::new(path), on_existing)?;
+    }
+    let key_password = if opts.encrypt_key {
+        Some(
+            opts.key_password
+                .as_deref()
+                .filter(|p| !p.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Private key encryption requires a non-empty passphrase"))?,
+        )
+    } else {
+        None
+    };
+
     // Generate key pair
     let pkey = generate_key(opts.key_algo)?;
 
@@ -211,22 +234,21 @@ pub fn create_csr(opts: &CsrCreateOptions, csr_path: &str, key_path: &str) -> Re
 
     // Serialize CSR
     let csr_pem = req.to_pem().with_context(|| "Failed to encode CSR as PEM")?;
-    write_public_file(csr_path, &csr_pem).with_context(|| format!("Failed to write CSR to: {csr_path}"))?;
 
     // Serialize private key
-    let key_pem = zeroize::Zeroizing::new(if opts.encrypt_key {
-        let password = opts
-            .key_password
-            .as_deref()
-            .filter(|p| !p.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("Private key encryption requires a non-empty passphrase"))?;
-        pkey.private_key_to_pem_pkcs8_passphrase(openssl::symm::Cipher::aes_256_cbc(), password.as_bytes())
-            .with_context(|| "Failed to encrypt private key")?
-    } else {
-        pkey.private_key_to_pem_pkcs8()
-            .with_context(|| "Failed to encode private key as PEM")?
-    });
-    write_private_file(key_path, &key_pem).with_context(|| format!("Failed to write private key to: {key_path}"))?;
+    let key_pem = zeroize::Zeroizing::new(
+        match key_password {
+            Some(password) => {
+                pkey.private_key_to_pem_pkcs8_passphrase(openssl::symm::Cipher::aes_256_cbc(), password.as_bytes())
+            }
+            None => pkey.private_key_to_pem_pkcs8(),
+        }
+        .with_context(|| "Failed to encode private key as PEM")?,
+    );
+    write_private_file(key_path, &key_pem, on_existing)
+        .with_context(|| format!("Failed to write private key to: {key_path}"))?;
+    write_public_file(csr_path, &csr_pem, on_existing)
+        .with_context(|| format!("Failed to write CSR to: {csr_path}"))?;
 
     // Build subject string for display
     let subject_str = format_subject_name(&opts.subject);
@@ -334,8 +356,8 @@ pub fn interactive_create() -> Result<(CsrCreateOptions, String, String)> {
         ));
     }
 
-    eprintln!("=== CSR Creation Wizard ===\n");
-    eprintln!("Enter certificate subject fields. Press Enter to skip optional fields.\n");
+    errln!("=== CSR Creation Wizard ===\n");
+    errln!("Enter certificate subject fields. Press Enter to skip optional fields.\n");
 
     let cn = prompt_required("Common Name (CN) [e.g., www.example.com]")?;
     let org = prompt_optional("Organization (O) [e.g., Example Inc]")?;
@@ -345,10 +367,10 @@ pub fn interactive_create() -> Result<(CsrCreateOptions, String, String)> {
     let email = prompt_optional("Email Address")?;
 
     // Organizational Units
-    eprintln!("\n--- Organizational Units ---");
-    eprintln!("You can add multiple OUs, including metadata identifiers (e.g., \"AppId:my-app-123\").");
-    eprintln!("Note: OU is deprecated for public CA certificates (CA/B Forum, Sep 2022).");
-    eprintln!("      For internal/private PKI, OU with metadata identifiers is widely supported.\n");
+    errln!("\n--- Organizational Units ---");
+    errln!("You can add multiple OUs, including metadata identifiers (e.g., \"AppId:my-app-123\").");
+    warnln!("Note: OU is deprecated for public CA certificates (CA/B Forum, Sep 2022).");
+    errln!("      For internal/private PKI, OU with metadata identifiers is widely supported.\n");
 
     let mut ous: Vec<String> = Vec::new();
     loop {
@@ -364,15 +386,15 @@ pub fn interactive_create() -> Result<(CsrCreateOptions, String, String)> {
     }
 
     // SANs
-    eprintln!("\n--- Subject Alternative Names (SANs) ---");
-    eprintln!("SANs are required by modern CAs. The CN will be added automatically.");
-    eprintln!("Use prefixes: DNS:, IP:, Email: (DNS: is default)\n");
+    errln!("\n--- Subject Alternative Names (SANs) ---");
+    errln!("SANs are required by modern CAs. The CN will be added automatically.");
+    errln!("Use prefixes: DNS:, IP:, Email: (DNS: is default)\n");
 
     let mut sans: Vec<String> = Vec::new();
     // Auto-add CN as a SAN
     let cn_san = format!("DNS:{cn}");
     sans.push(cn_san);
-    eprintln!("  Auto-added: DNS:{cn}");
+    errln!("  Auto-added: DNS:{cn}");
 
     loop {
         let label = "Additional SAN [press Enter to finish]";
@@ -386,11 +408,11 @@ pub fn interactive_create() -> Result<(CsrCreateOptions, String, String)> {
     }
 
     // Key algorithm
-    eprintln!("\n--- Key Algorithm ---");
-    eprintln!("  1. RSA 4096 (default) — strongest RSA, widely compatible");
-    eprintln!("  2. ECDSA P-256 (recommended) — modern, fast, smaller keys, excellent security");
-    eprintln!("  3. ECDSA P-384 — higher security margin, good for sensitive workloads");
-    eprintln!("  4. RSA 2048 — minimum accepted, use only if compatibility requires it");
+    errln!("\n--- Key Algorithm ---");
+    errln!("  1. RSA 4096 (default) — strongest RSA, widely compatible");
+    errln!("  2. ECDSA P-256 (recommended) — modern, fast, smaller keys, excellent security");
+    errln!("  3. ECDSA P-384 — higher security margin, good for sensitive workloads");
+    errln!("  4. RSA 2048 — minimum accepted, use only if compatibility requires it");
     let algo_choice = prompt_optional("Key algorithm [1-4, default: 1]")?;
     let key_algo = match algo_choice.as_deref() {
         Some("2") => KeyAlgorithm::EcdsaP256,
@@ -398,10 +420,10 @@ pub fn interactive_create() -> Result<(CsrCreateOptions, String, String)> {
         Some("4") => KeyAlgorithm::Rsa2048,
         _ => KeyAlgorithm::Rsa4096,
     };
-    eprintln!("  Selected: {}", key_algo.label());
+    errln!("  Selected: {}", key_algo.label());
 
     // Key encryption
-    eprintln!("\n--- Private Key Protection ---");
+    errln!("\n--- Private Key Protection ---");
     let encrypt_str = prompt_optional("Encrypt private key with passphrase? [y/N]")?;
     let encrypt_key = matches!(
         encrypt_str.as_deref(),
@@ -414,7 +436,7 @@ pub fn interactive_create() -> Result<(CsrCreateOptions, String, String)> {
     };
 
     // Output paths
-    eprintln!("\n--- Output Files ---");
+    errln!("\n--- Output Files ---");
     let default_base = sanitise_cn(&cn);
     let default_csr = format!("{default_base}.csr");
     let default_key = format!("{default_base}.key");
@@ -425,7 +447,7 @@ pub fn interactive_create() -> Result<(CsrCreateOptions, String, String)> {
     if let Some(ref c) = country
         && (c.len() != 2 || !c.chars().all(|ch| ch.is_ascii_uppercase()))
     {
-        eprintln!("\nWARNING: Country code '{c}' should be a 2-letter ISO 3166 code (e.g., GB, US)");
+        warnln!("\nWARNING: Country code '{c}' should be a 2-letter ISO 3166 code (e.g., GB, US)");
     }
 
     let subject = CsrSubject {
@@ -472,7 +494,7 @@ pub fn prompt_required(label: &str) -> Result<String> {
     use std::io::{self, Write};
     require_terminal(label)?;
     loop {
-        eprint!("{label}: ");
+        err!("{label}: ");
         io::stderr().flush().ok();
         let mut input = String::new();
         io::stdin()
@@ -482,7 +504,7 @@ pub fn prompt_required(label: &str) -> Result<String> {
         if !input.is_empty() {
             return Ok(input);
         }
-        eprintln!("  This field is required.");
+        errln!("  This field is required.");
     }
 }
 
@@ -491,7 +513,7 @@ pub fn prompt_required(label: &str) -> Result<String> {
 pub fn prompt_secret(label: &str) -> Result<Secret> {
     use std::io::{self, IsTerminal, Write};
     loop {
-        eprint!("{label}: ");
+        err!("{label}: ");
         io::stderr().flush().ok();
         let value = if io::stdin().is_terminal() {
             let pw = rpassword::read_password().with_context(|| "Failed to read passphrase")?;
@@ -506,14 +528,14 @@ pub fn prompt_secret(label: &str) -> Result<Secret> {
         if !value.is_empty() {
             return Ok(value);
         }
-        eprintln!("  This field is required.");
+        errln!("  This field is required.");
     }
 }
 
 pub fn prompt_optional(label: &str) -> Result<Option<String>> {
     use std::io::{self, Write};
     require_terminal(label)?;
-    eprint!("{label}: ");
+    err!("{label}: ");
     io::stderr().flush().ok();
     let mut input = String::new();
     io::stdin()
@@ -526,7 +548,7 @@ pub fn prompt_optional(label: &str) -> Result<Option<String>> {
 pub fn prompt_with_default(label: &str, default: &str) -> Result<String> {
     use std::io::{self, Write};
     require_terminal(label)?;
-    eprint!("{label} [{default}]: ");
+    err!("{label} [{default}]: ");
     io::stderr().flush().ok();
     let mut input = String::new();
     io::stdin()
@@ -849,7 +871,7 @@ mod tests {
             key_password: None,
         };
 
-        let result = create_csr(&opts, &csr_path, &key_path).unwrap();
+        let result = create_csr(&opts, &csr_path, &key_path, OnExisting::Refuse).unwrap();
         assert_eq!(result.key_algorithm, "RSA 4096");
         assert_eq!(result.key_size_bits, 4096);
         assert!(result.subject.contains("CN=test.example.com"));
@@ -885,7 +907,7 @@ mod tests {
             key_password: None,
         };
 
-        let result = create_csr(&opts, &csr_path, &key_path).unwrap();
+        let result = create_csr(&opts, &csr_path, &key_path, OnExisting::Refuse).unwrap();
         assert_eq!(result.key_algorithm, "ECDSA P-256");
         assert_eq!(result.key_size_bits, 256);
     }
@@ -907,7 +929,7 @@ mod tests {
             key_password: Some(Secret::new("test-password-123")),
         };
 
-        let result = create_csr(&opts, &csr_path, &key_path).unwrap();
+        let result = create_csr(&opts, &csr_path, &key_path, OnExisting::Refuse).unwrap();
         assert!(result.key_encrypted);
 
         let key_pem = fs::read_to_string(&key_path).unwrap();
@@ -938,7 +960,7 @@ mod tests {
             key_password: None,
         };
 
-        let result = create_csr(&opts, &csr_path, &key_path).unwrap();
+        let result = create_csr(&opts, &csr_path, &key_path, OnExisting::Refuse).unwrap();
         assert!(result.subject.contains("OU=AppId:my-app-123"));
         assert!(result.subject.contains("OU=CostCenter:CC-456"));
     }
@@ -969,7 +991,7 @@ mod tests {
             key_password: None,
         };
 
-        create_csr(&opts, &csr_path, &key_path).unwrap();
+        create_csr(&opts, &csr_path, &key_path, OnExisting::Refuse).unwrap();
 
         let csr_pem = fs::read_to_string(&csr_path).unwrap();
         let validation = validate_csr(&csr_pem).unwrap();
@@ -1010,7 +1032,7 @@ mod tests {
             encrypt_key: false,
             key_password: None,
         };
-        create_csr(&opts, &csr_path, &key_path).unwrap();
+        create_csr(&opts, &csr_path, &key_path, OnExisting::Refuse).unwrap();
 
         let csr_pem = fs::read_to_string(&csr_path).unwrap();
         let validation = validate_csr(&csr_pem).unwrap();
@@ -1122,7 +1144,7 @@ mod tests {
             key_password: None,
         };
 
-        let result = create_csr(&opts, &csr_path, &key_path).unwrap();
+        let result = create_csr(&opts, &csr_path, &key_path, OnExisting::Refuse).unwrap();
         assert_eq!(result.key_algorithm, "ECDSA P-384");
         assert_eq!(result.key_size_bits, 384);
     }
@@ -1148,7 +1170,7 @@ mod tests {
                 encrypt_key: false,
                 key_password: None,
             };
-            let err = create_csr(&opts, &csr_path, &key_path).expect_err(bad);
+            let err = create_csr(&opts, &csr_path, &key_path, OnExisting::Refuse).expect_err(bad);
             assert!(err.to_string().contains("Invalid SAN entry"), "{err}");
         }
         assert!(
@@ -1174,7 +1196,7 @@ mod tests {
             key_password: None,
         };
 
-        let result = create_csr(&opts, &csr_path, &key_path).unwrap();
+        let result = create_csr(&opts, &csr_path, &key_path, OnExisting::Refuse).unwrap();
         assert!(result.sans.is_empty());
 
         // Validate should flag missing SANs

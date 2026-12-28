@@ -45,6 +45,12 @@ pub const MAX_HANDSHAKES_RANGE: RangeInclusive<u64> = 1..=2_000;
 /// Handshakes a scan runs at once, so a server is not flooded.
 pub const SCAN_CONCURRENCY: usize = 4;
 
+/// `check --jobs`: targets probed at the same time.
+pub const DEFAULT_JOBS: u64 = 4;
+/// Accepted `--jobs` values. No more than `dns::MAX_PENDING_LOOKUPS`, so
+/// parallel lookups alone never exhaust the resolver slots.
+pub const JOBS_RANGE: RangeInclusive<u64> = 1..=16;
+
 /// `DCERT_MCP_TIMEOUT`: subprocess timeout in seconds for the MCP server.
 pub const SUBPROCESS_TIMEOUT_RANGE: RangeInclusive<u64> = 1..=3600;
 
@@ -115,6 +121,7 @@ mod tests {
         assert!(TIMEOUT_RANGE.contains(&DEFAULT_TIMEOUT_SECS));
         assert!(READ_TIMEOUT_RANGE.contains(&DEFAULT_READ_TIMEOUT_SECS));
         assert!(ISSUER_TIMEOUT_RANGE.contains(&DEFAULT_ISSUER_TIMEOUT_SECS));
+        assert!(JOBS_RANGE.contains(&DEFAULT_JOBS));
         assert!(MAX_HANDSHAKES_RANGE.contains(&DEFAULT_MAX_HANDSHAKES));
     }
 }

@@ -77,7 +77,7 @@ dev = [
 Homepage = "https://github.com/SCGIS-Wales/dcert"
 Repository = "https://github.com/SCGIS-Wales/dcert"
 Issues = "https://github.com/SCGIS-Wales/dcert/issues"
-Documentation = "https://github.com/SCGIS-Wales/dcert#python-package"
+Documentation = "https://github.com/SCGIS-Wales/dcert#python-proxy"
 Changelog = "https://github.com/SCGIS-Wales/dcert/blob/main/CHANGELOG.md"
 
 # Not a build-backend project: scripts/build_wheels.py assembles the wheel.

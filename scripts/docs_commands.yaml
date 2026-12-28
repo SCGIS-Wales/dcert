@@ -8,6 +8,20 @@
 # Markdown documents scanned for command lines (fenced blocks and inline code).
 documents:
   - README.md
+  - CONTRIBUTING.md
+  - docs/examples.md
+  - docs/features.md
+  - docs/mcp-server.md
+  - docs/commands/check.md
+  - docs/commands/ciphers.md
+  - docs/commands/convert.md
+  - docs/commands/csr.md
+  - docs/commands/diagnose.md
+  - docs/commands/kb.md
+  - docs/commands/policy.md
+  - docs/commands/tls-scan.md
+  - docs/commands/vault.md
+  - docs/commands/verify-key.md
   - python/dcert-cli/README.md
   - python/dcert-mcp/README.md
   - SECURITY.md

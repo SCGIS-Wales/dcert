@@ -133,12 +133,21 @@ pub fn sign_csr(client: &VaultClient, req: &SignRequest<'_>) -> Result<VaultPkiI
 // Revoke Certificate
 // ---------------------------------------------------------------------------
 
+/// What [`revoke_certificate`] did.
+#[derive(Debug, Clone, Serialize)]
+pub struct Revocation {
+    pub revoked: bool,
+    /// RFC 3339, when Vault reports it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revocation_time: Option<String>,
+}
+
 pub fn revoke_certificate(
     client: &VaultClient,
     mount: &str,
     serial: Option<&str>,
     cert_pem: Option<&str>,
-) -> Result<()> {
+) -> Result<Revocation> {
     let body = if let Some(serial) = serial {
         serde_json::json!({ "serial_number": serial })
     } else if let Some(cert) = cert_pem {
@@ -149,20 +158,15 @@ pub fn revoke_certificate(
 
     let path = format!("{}/revoke", encode_path_segment(mount));
     let resp = client.post(&path, &body)?;
-
-    let revocation_time = resp["data"]["revocation_time"].as_i64();
-    if let Some(ts) = revocation_time {
-        let dt = time::OffsetDateTime::from_unix_timestamp(ts).unwrap_or(time::OffsetDateTime::now_utc());
-        let formatted = dt
-            .format(&time::format_description::well_known::Rfc3339)
-            .unwrap_or_else(|_| dt.to_string());
-        println!("{}", "Certificate revoked successfully".green().bold());
-        println!("  Revocation time: {formatted}");
-    } else {
-        println!("{}", "Certificate revoked successfully".green().bold());
-    }
-
-    Ok(())
+    let revocation_time = resp["data"]["revocation_time"].as_i64().map(|ts| {
+        let time = time::OffsetDateTime::from_unix_timestamp(ts).unwrap_or(time::OffsetDateTime::now_utc());
+        time.format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_else(|_| time.to_string())
+    });
+    Ok(Revocation {
+        revoked: true,
+        revocation_time,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -197,11 +201,6 @@ pub fn list_certificates(
         .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
         .unwrap_or_default();
 
-    if serials.is_empty() {
-        println!("No certificates found in {mount}");
-        return Ok(Vec::new());
-    }
-
     if !show_details {
         let mut entries = Vec::new();
         for serial in &serials {
@@ -218,7 +217,7 @@ pub fn list_certificates(
 
     let (detailed, remainder) = serials.split_at(serials.len().min(MAX_LIST_DETAIL_FETCHES));
     if !remainder.is_empty() {
-        eprintln!(
+        warnln!(
             "{} --show-details fetched the first {} of {} certificates (truncated, {} more); \
              the rest are listed without details",
             "WARNING:".yellow().bold(),
@@ -369,21 +368,21 @@ pub struct SignWizardResult {
 }
 
 /// Interactive wizard for issuing a certificate.
-pub fn interactive_issue(client: &VaultClient) -> Result<IssueWizardResult> {
+pub fn interactive_issue(client: &VaultClient, default_mount: &str) -> Result<IssueWizardResult> {
     if !std::io::stdin().is_terminal() {
         return Err(anyhow::anyhow!(
             "Interactive mode requires a terminal. Use --cn, --role, and other flags for non-interactive mode."
         ));
     }
 
-    eprintln!("{}", "=== Vault PKI Certificate Issuance ===".bold());
-    eprintln!();
+    errln!("{}", "=== Vault PKI Certificate Issuance ===".bold());
+    errln!();
 
-    let mount = prompt_with_default("PKI mount point", "vault_intermediate")?;
+    let mount = prompt_with_default("PKI mount point", default_mount)?;
     let role = resolve_role(client, None)?;
     let cn = prompt_required("Common Name (CN) [e.g., www.example.com]")?;
 
-    eprintln!();
+    errln!();
     let san_str = prompt_optional("Subject Alternative Names (comma-separated, press Enter to skip)")?;
     let sans: Vec<String> = parse_csv_list(san_str);
 
@@ -392,10 +391,10 @@ pub fn interactive_issue(client: &VaultClient) -> Result<IssueWizardResult> {
 
     let ttl = prompt_with_default("TTL", "8760h")?;
 
-    eprintln!();
-    eprintln!("{}", "--- Output Format ---".bold());
-    eprintln!("  1. PEM files (default) — cert.crt + key file");
-    eprintln!("  2. PFX/PKCS12 — bundled with passphrase");
+    errln!();
+    errln!("{}", "--- Output Format ---".bold());
+    errln!("  1. PEM files (default) — cert.crt + key file");
+    errln!("  2. PFX/PKCS12 — bundled with passphrase");
     let format_choice = prompt_with_default("Output format [1-2]", "1")?;
     let pfx_password = if format_choice == "2" {
         Some(prompt_secret("PFX passphrase")?)
@@ -406,7 +405,7 @@ pub fn interactive_issue(client: &VaultClient) -> Result<IssueWizardResult> {
     let default_output = sanitise_cn(&cn);
     let output = prompt_with_default("Output file base name", &default_output)?;
 
-    eprintln!();
+    errln!();
     let store_str = prompt_optional("Store certificate and key in Vault KV? Enter path or press Enter to skip")?;
 
     Ok(IssueWizardResult {
@@ -423,17 +422,17 @@ pub fn interactive_issue(client: &VaultClient) -> Result<IssueWizardResult> {
 }
 
 /// Interactive wizard for signing a CSR.
-pub fn interactive_sign(client: &VaultClient) -> Result<SignWizardResult> {
+pub fn interactive_sign(client: &VaultClient, default_mount: &str) -> Result<SignWizardResult> {
     if !std::io::stdin().is_terminal() {
         return Err(anyhow::anyhow!(
             "Interactive mode requires a terminal. Use --csr-file, --role, and other flags for non-interactive mode."
         ));
     }
 
-    eprintln!("{}", "=== Vault PKI CSR Signing ===".bold());
-    eprintln!();
+    errln!("{}", "=== Vault PKI CSR Signing ===".bold());
+    errln!();
 
-    let mount = prompt_with_default("PKI mount point", "vault_intermediate")?;
+    let mount = prompt_with_default("PKI mount point", default_mount)?;
     let role = resolve_role(client, None)?;
     let csr_file = prompt_required("CSR file path")?;
 
@@ -444,10 +443,10 @@ pub fn interactive_sign(client: &VaultClient) -> Result<SignWizardResult> {
 
     let ttl = prompt_with_default("TTL", "8760h")?;
 
-    eprintln!();
-    eprintln!("{}", "--- Output Format ---".bold());
-    eprintln!("  1. PEM files (default) — cert.crt file");
-    eprintln!("  2. PFX/PKCS12 — bundled with passphrase (requires local private key)");
+    errln!();
+    errln!("{}", "--- Output Format ---".bold());
+    errln!("  1. PEM files (default) — cert.crt file");
+    errln!("  2. PFX/PKCS12 — bundled with passphrase (requires local private key)");
     let format_choice = prompt_with_default("Output format [1-2]", "1")?;
     let pfx_password = if format_choice == "2" {
         Some(prompt_secret("PFX passphrase")?)

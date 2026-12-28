@@ -564,6 +564,7 @@ async def export_pem(
     target: str,
     output_path: str | None = None,
     exclude_expired: bool = False,
+    overwrite: bool = False,
     session: Session | None = None,
     timeout: float | None = None,
     **options: Unpack[ConnectionOptions],
@@ -574,6 +575,7 @@ async def export_pem(
         target: HTTPS URL or hostname.
         output_path: File to write the PEM chain to.
         exclude_expired: Leave expired certificates out of the chain.
+        overwrite: Replace output files that exist instead of failing.
         session: Session to use; the shared default when ``None``.
         timeout: Per call timeout in seconds.
         **options: See :class:`ConnectionOptions`.
@@ -582,7 +584,7 @@ async def export_pem(
         "export_pem",
         {"target": target},
         {"output_path": output_path, **options},
-        {"exclude_expired": (exclude_expired, False)},
+        {"exclude_expired": (exclude_expired, False), "overwrite": (overwrite, False)},
     )
     return await call_tool("export_pem", arguments, session=session, timeout=timeout)
 
@@ -611,6 +613,7 @@ async def convert_pfx_to_pem(
     pkcs12_path: str,
     password: str,
     output_dir: str | None = None,
+    overwrite: bool = False,
     session: Session | None = None,
     timeout: float | None = None,
 ) -> ToolResponse:
@@ -620,13 +623,17 @@ async def convert_pfx_to_pem(
         pkcs12_path: Input PKCS12/PFX file path.
         password: Password for the PKCS12 file.
         output_dir: Output directory for the PEM files (configured default when ``None``).
+        overwrite: Replace output files that exist instead of failing.
         session: Session to use; the shared default when ``None``.
         timeout: Per call timeout in seconds.
     """
     arguments = build_arguments(
         "convert_pfx_to_pem",
         {"pkcs12_path": pkcs12_path, "password": password},
-        defaulted={"output_dir": (output_dir, load_config().tools.output_dir)},
+        defaulted={
+            "output_dir": (output_dir, load_config().tools.output_dir),
+            "overwrite": (overwrite, False),
+        },
     )
     return await call_tool("convert_pfx_to_pem", arguments, session=session, timeout=timeout)
 
@@ -638,6 +645,7 @@ async def convert_pem_to_pfx(
     password: str,
     output_path: str,
     ca_path: str | None = None,
+    overwrite: bool = False,
     session: Session | None = None,
     timeout: float | None = None,
 ) -> ToolResponse:
@@ -649,6 +657,7 @@ async def convert_pem_to_pfx(
         password: Password for the output PKCS12 file.
         output_path: Output PFX file path.
         ca_path: Optional CA certificate PEM file to include.
+        overwrite: Replace output files that exist instead of failing.
         session: Session to use; the shared default when ``None``.
         timeout: Per call timeout in seconds.
     """
@@ -661,6 +670,7 @@ async def convert_pem_to_pfx(
             "output_path": output_path,
         },
         {"ca_path": ca_path},
+        {"overwrite": (overwrite, False)},
     )
     return await call_tool("convert_pem_to_pfx", arguments, session=session, timeout=timeout)
 
@@ -672,6 +682,7 @@ async def create_keystore(
     password: str,
     output_path: str,
     alias: str | None = None,
+    overwrite: bool = False,
     session: Session | None = None,
     timeout: float | None = None,
 ) -> ToolResponse:
@@ -683,6 +694,7 @@ async def create_keystore(
         password: Password for the keystore.
         output_path: Output PKCS12 keystore file path.
         alias: Alias for the key entry (configured default when ``None``).
+        overwrite: Replace output files that exist instead of failing.
         session: Session to use; the shared default when ``None``.
         timeout: Per call timeout in seconds.
     """
@@ -694,7 +706,10 @@ async def create_keystore(
             "password": password,
             "output_path": output_path,
         },
-        defaulted={"alias": (alias, load_config().tools.keystore_alias)},
+        defaulted={
+            "alias": (alias, load_config().tools.keystore_alias),
+            "overwrite": (overwrite, False),
+        },
     )
     return await call_tool("create_keystore", arguments, session=session, timeout=timeout)
 
@@ -705,6 +720,7 @@ async def create_truststore(
     output_path: str,
     password: str | None = None,
     allow_non_ca: bool = False,
+    overwrite: bool = False,
     session: Session | None = None,
     timeout: float | None = None,
 ) -> ToolResponse:
@@ -716,6 +732,7 @@ async def create_truststore(
         password: Truststore password (configured default when ``None``).
         allow_non_ca: Include leaf (non CA) certificates instead of refusing
             them, as the CLI's ``--allow-non-ca`` does.
+        overwrite: Replace output files that exist instead of failing.
         session: Session to use; the shared default when ``None``.
         timeout: Per call timeout in seconds.
 
@@ -730,6 +747,7 @@ async def create_truststore(
         defaulted={
             "password": (password, load_config().tools.truststore_password),
             "allow_non_ca": (allow_non_ca, False),
+            "overwrite": (overwrite, False),
         },
     )
     return await call_tool("create_truststore", arguments, session=session, timeout=timeout)

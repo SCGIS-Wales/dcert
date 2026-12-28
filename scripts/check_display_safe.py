@@ -24,7 +24,7 @@ import click
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 FIELDS = ("subject", "issuer", "sans", "san", "common_name", "cert_subject")
-PRINT_RE = re.compile(r"\be?print(?:ln)?!\s*\(")
+PRINT_RE = re.compile(r"\b(?:e?print(?:ln)?|(?:out|err|warn)(?:ln)?)!\s*\(")
 FIELD_RE = re.compile(rf"\b(?:{'|'.join(FIELDS)})\b")
 # A captured argument in a format string: `{san}` or `{san:<10}`, not `{{san}}`.
 CAPTURE_RE = re.compile(rf"(?<!\{{)\{{(?:{'|'.join(FIELDS)})(?::[^{{}}]*)?\}}")

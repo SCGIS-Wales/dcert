@@ -51,6 +51,23 @@ jobs:
           pip install click pyyaml
           python scripts/check_exceptions.py
 
+  # Runs with the daily audit, but a release of Rust is six weekly, so it
+  # changes its answer rarely.
+  toolchain:
+    name: Rust toolchain pin
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The pin is at most one stable release behind
+        run: |
+          pip install click
+          python scripts/ci/toolchain_pin.py
+
   python:
     name: Python advisories
     runs-on: ubuntu-latest
@@ -155,8 +172,8 @@ jobs:
 
       # Each binary embeds its exact dependency list (cargo auditable), so this
       # audits what shipped, not what the source tree resolves today. Every
-      # archive of the newest release: Linux (ELF), macOS (Mach-O, two
-      # architectures) and Windows (PE) are built separately and can differ.
+      # archive of the newest release: Linux (ELF, two
+      # architectures), macOS (Mach-O, two architectures) and Windows (PE) are built separately and can differ.
       - name: Download and audit every release archive
         env:
           GH_TOKEN: ${{ github.token }}
@@ -172,7 +189,7 @@ jobs:
             esac
           done
           ls -R
-          [ "$(find . -mindepth 2 -type f -name 'dcert*' | wc -l)" -eq 8 ] || { echo "::error::expected 8 executables in 4 archives"; exit 1; }
+          [ "$(find . -mindepth 2 -type f -name 'dcert*' | wc -l)" -eq 10 ] || { echo "::error::expected 10 executables in 5 archives"; exit 1; }
           cargo audit bin $(find . -mindepth 2 -type f -name 'dcert*')
 
       # The wheels users install from PyPI, which are what most of them run.
@@ -187,7 +204,7 @@ jobs:
               | python3 -c 'import json,sys; print("\n".join(u["url"] for u in json.load(sys.stdin)["urls"] if u["filename"].endswith(".whl")))' \
               | xargs -n1 curl -fsSLO
           done
-          [ "$(ls *.whl | wc -l)" -eq 8 ] || { echo "::error::expected 8 wheels for $version"; exit 1; }
+          [ "$(ls *.whl | wc -l)" -eq 10 ] || { echo "::error::expected 10 wheels for $version"; exit 1; }
           for wheel in dcert-"$version"-*.whl; do
             if unzip -p "$wheel" "dcert-$version.dist-info/METADATA" | grep -q '^Requires-Dist:'; then
               echo "::error::$wheel declares a dependency"; exit 1
@@ -215,7 +232,7 @@ jobs:
 
   report:
     name: Open or update the failure issue
-    needs: [rust, exceptions, openssl-upstream, pypi-parity, root-stores, python, release-binaries, image]
+    needs: [rust, exceptions, toolchain, openssl-upstream, pypi-parity, root-stores, python, release-binaries, image]
     if: failure()
     runs-on: ubuntu-latest
     timeout-minutes: 5

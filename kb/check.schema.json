@@ -1,0 +1,798 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "dcert check --format json",
+  "description": "One target gives its record; several targets give an object keyed by target. With --watch every line is one pass. New fields may be added in a minor release; fields are removed or changed only in a major one. The output of --diagnose and --diff is not covered.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/target"
+    },
+    {
+      "$ref": "#/$defs/watch_pass"
+    },
+    {
+      "type": "object",
+      "description": "Several targets, keyed by target.",
+      "additionalProperties": {
+        "$ref": "#/$defs/target"
+      },
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "certificates"
+            ]
+          },
+          {
+            "required": [
+              "iteration",
+              "results"
+            ]
+          },
+          {
+            "required": [
+              "target",
+              "error"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "target": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/result"
+        },
+        {
+          "$ref": "#/$defs/failure"
+        }
+      ]
+    },
+    "result": {
+      "type": "object",
+      "description": "A target that was probed or read.",
+      "required": [
+        "certificates"
+      ],
+      "properties": {
+        "certificates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/certificate"
+          }
+        },
+        "connection": {
+          "$ref": "#/$defs/connection"
+        },
+        "compliance": {
+          "$ref": "#/$defs/compliance"
+        },
+        "root_trust": {
+          "$ref": "#/$defs/root_trust"
+        },
+        "diagnosis": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/diagnosis"
+          }
+        },
+        "platforms": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/platform"
+          }
+        },
+        "context": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/note"
+          }
+        },
+        "pem_data": {
+          "type": "string",
+          "description": "The PEM chain; only with --export-pem -"
+        }
+      }
+    },
+    "failure": {
+      "type": "object",
+      "description": "A target that failed outright.",
+      "required": [
+        "target",
+        "error",
+        "diagnosis"
+      ],
+      "properties": {
+        "target": {
+          "type": "string"
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "diagnosis": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/diagnosis"
+          }
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "required": [
+        "class",
+        "message"
+      ],
+      "properties": {
+        "class": {
+          "type": "string",
+          "description": "Class of a handshake failure, or `other`"
+        },
+        "message": {
+          "type": "string"
+        },
+        "tcp": {
+          "type": "object"
+        },
+        "tls": {
+          "type": "object"
+        },
+        "sni": {
+          "type": "string"
+        },
+        "openssl": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": true
+    },
+    "certificate": {
+      "type": "object",
+      "required": [
+        "index",
+        "subject",
+        "issuer",
+        "serial_number",
+        "not_before",
+        "not_after",
+        "is_expired",
+        "ct_present"
+      ],
+      "properties": {
+        "index": {
+          "type": "integer",
+          "description": "Position in the chain as presented, leaf first"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "issuer": {
+          "type": "string"
+        },
+        "serial_number": {
+          "type": "string"
+        },
+        "not_before": {
+          "type": "string",
+          "description": "RFC 3339, UTC"
+        },
+        "not_after": {
+          "type": "string",
+          "description": "RFC 3339, UTC"
+        },
+        "is_expired": {
+          "type": "boolean"
+        },
+        "ct_present": {
+          "type": "boolean",
+          "description": "Whether the certificate embeds SCTs"
+        },
+        "common_name": {
+          "type": "string"
+        },
+        "subject_alternative_names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Prefixed with the type, such as `DNS:` or `IP:`"
+        },
+        "sct_count": {
+          "type": "integer"
+        },
+        "sha256_fingerprint": {
+          "type": "string"
+        },
+        "signature_algorithm": {
+          "type": "string"
+        },
+        "public_key_algorithm": {
+          "type": "string"
+        },
+        "public_key_size_bits": {
+          "type": "integer"
+        },
+        "key_usage": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "extended_key_usage": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "basic_constraints": {
+          "type": "object",
+          "required": [
+            "ca"
+          ],
+          "properties": {
+            "ca": {
+              "type": "boolean"
+            },
+            "path_len_constraint": {
+              "type": "integer"
+            }
+          }
+        },
+        "authority_info_access": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ocsp_urls": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "crl_distribution_points": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "revocation_status": {
+          "type": "string"
+        },
+        "is_public_root": {
+          "type": "boolean"
+        }
+      }
+    },
+    "connection": {
+      "type": "object",
+      "required": [
+        "dns_latency",
+        "l4_latency",
+        "l7_latency",
+        "tls_version",
+        "tls_cipher",
+        "tls_cipher_iana",
+        "negotiated_protocol",
+        "key_exchange_class",
+        "http_response_code",
+        "verify_result",
+        "chain_validation_errors",
+        "client_auth"
+      ],
+      "properties": {
+        "dns_latency": {
+          "type": "integer",
+          "description": "Milliseconds"
+        },
+        "l4_latency": {
+          "type": "integer",
+          "description": "Milliseconds"
+        },
+        "l7_latency": {
+          "type": "integer",
+          "description": "Milliseconds"
+        },
+        "tls_version": {
+          "type": "string"
+        },
+        "tls_cipher": {
+          "description": "A record by default; one name with --cipher-notation openssl or iana",
+          "oneOf": [
+            {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            {
+              "type": "object",
+              "required": [
+                "openssl",
+                "iana",
+                "code_point",
+                "protocol",
+                "forward_secrecy",
+                "aead"
+              ],
+              "properties": {
+                "openssl": {
+                  "type": "string"
+                },
+                "iana": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "code_point": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "protocol": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "forward_secrecy": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "aead": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "tls_cipher_iana": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "deprecated": true,
+          "description": "Use tls_cipher.iana"
+        },
+        "negotiated_protocol": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "ALPN"
+        },
+        "key_exchange_class": {
+          "type": "string",
+          "enum": [
+            "hybrid_pq",
+            "pure_pq",
+            "obsolete_pq",
+            "classical",
+            "unknown"
+          ]
+        },
+        "http_response_code": {
+          "type": "integer",
+          "description": "0 when no response was read"
+        },
+        "verify_result": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "null when the chain verified"
+        },
+        "chain_validation_errors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "client_auth": {
+          "type": "string",
+          "enum": [
+            "not_requested",
+            "optional",
+            "required",
+            "presented"
+          ]
+        },
+        "tls_key_exchange_group": {
+          "type": "string"
+        },
+        "post_quantum_probe": {
+          "type": "object",
+          "required": [
+            "status",
+            "offered",
+            "detail"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "supported",
+                "not_supported",
+                "not_testable"
+              ]
+            },
+            "offered": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "detail": {
+              "type": "string"
+            },
+            "group": {
+              "type": "string"
+            }
+          }
+        },
+        "http_reason": {
+          "type": "string"
+        },
+        "http_headers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "value"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "http_body_excerpt": {
+          "type": "string"
+        },
+        "http_body_truncated": {
+          "type": "boolean"
+        },
+        "client_auth_required": {
+          "type": "boolean"
+        },
+        "acceptable_client_cas": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "verification_disabled": {
+          "type": "boolean"
+        },
+        "peer_address": {
+          "type": "string"
+        },
+        "connect_override": {
+          "type": "string"
+        }
+      }
+    },
+    "compliance": {
+      "type": "object",
+      "required": [
+        "chain_compliant",
+        "certificates"
+      ],
+      "properties": {
+        "chain_compliant": {
+          "type": "boolean"
+        },
+        "certificates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "index",
+              "subject",
+              "compliant",
+              "findings"
+            ],
+            "properties": {
+              "index": {
+                "type": "integer"
+              },
+              "subject": {
+                "type": "string"
+              },
+              "compliant": {
+                "type": "boolean"
+              },
+              "findings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "severity",
+                    "category",
+                    "message"
+                  ],
+                  "properties": {
+                    "severity": {
+                      "type": "string",
+                      "enum": [
+                        "error",
+                        "warning",
+                        "info"
+                      ]
+                    },
+                    "category": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "common_name": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "root_trust": {
+      "type": "object",
+      "required": [
+        "classification",
+        "publicly_trusted",
+        "anchor_present_in_chain",
+        "chain_completed_via_aia",
+        "source"
+      ],
+      "properties": {
+        "classification": {
+          "type": "string",
+          "enum": [
+            "publicly_trusted",
+            "publicly_trusted_email",
+            "industry_pki",
+            "publicly_trusted_other",
+            "cloud_service_ca",
+            "private_pki",
+            "self_signed",
+            "incomplete",
+            "unknown"
+          ]
+        },
+        "publicly_trusted": {
+          "type": "boolean"
+        },
+        "anchor_present_in_chain": {
+          "type": "boolean"
+        },
+        "chain_completed_via_aia": {
+          "type": "boolean"
+        },
+        "source": {
+          "type": "string"
+        },
+        "trust_anchor_subject": {
+          "type": "string"
+        },
+        "trust_anchor_sha256": {
+          "type": "string"
+        },
+        "private_backend_reachable": {
+          "type": "boolean"
+        },
+        "trust_program": {
+          "type": "string"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "preproduction": {
+          "type": "boolean"
+        },
+        "root_stores": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "service_hint": {
+          "type": "string"
+        },
+        "store_notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "purpose_note": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    },
+    "diagnosis": {
+      "type": "object",
+      "required": [
+        "id",
+        "title",
+        "layer",
+        "category",
+        "confidence",
+        "root_cause",
+        "evidence",
+        "remediation",
+        "references"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "layer": {
+          "type": "string",
+          "enum": [
+            "local_proxy_env",
+            "proxy_connect",
+            "tls_handshake",
+            "viewer_mtls",
+            "interception",
+            "edge_http",
+            "gateway_http",
+            "origin_http"
+          ]
+        },
+        "category": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "description": "0 to 1"
+        },
+        "root_cause": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "remediation": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "platform": {
+      "type": "object",
+      "required": [
+        "platform",
+        "reason"
+      ],
+      "properties": {
+        "platform": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "note": {
+      "type": "object",
+      "required": [
+        "service",
+        "kind",
+        "subject",
+        "text"
+      ],
+      "properties": {
+        "service": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "status",
+            "body",
+            "header"
+          ]
+        },
+        "subject": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "watch_pass": {
+      "type": "object",
+      "description": "One pass of --watch.",
+      "required": [
+        "iteration",
+        "at",
+        "changed",
+        "results",
+        "failures"
+      ],
+      "properties": {
+        "iteration": {
+          "type": "integer"
+        },
+        "at": {
+          "type": "string",
+          "description": "RFC 3339, UTC"
+        },
+        "changed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Targets whose certificates changed since the previous pass"
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/result"
+              }
+            ],
+            "type": "object",
+            "required": [
+              "target"
+            ],
+            "properties": {
+              "target": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "failures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/failure"
+          }
+        }
+      }
+    }
+  }
+}

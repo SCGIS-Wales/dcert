@@ -4,8 +4,8 @@ use anyhow::{Context, Result};
 use colored::*;
 use std::io::IsTerminal;
 
-use super::{VaultClient, build_full_chain, display_certificate, encode_path_segment, issue_certificate};
-use crate::cert::{CertProcessOpts, parse_cert_infos_from_pem};
+use super::{VaultClient, build_full_chain, encode_path_segment, issue_certificate, parse_chain};
+use crate::cert::{CertInfo, CertProcessOpts, parse_cert_infos_from_pem};
 use crate::csr::prompt_with_default;
 
 // ---------------------------------------------------------------------------
@@ -97,52 +97,98 @@ pub fn parse_csv_list(input: Option<String>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Store certificate and key in Vault KV.
-pub fn kv_store(
-    client: &VaultClient,
-    kv_path: &str,
-    cert_pem: &str,
-    key_pem: &str,
-    cert_key_name: &str,
-    key_key_name: &str,
-    kv_version: u8,
-) -> Result<()> {
-    let api_path = kv_api_path(kv_path, kv_version)?;
+/// The answer to whether a secret at a KV path may be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteDecision {
+    /// Nothing is stored at the path.
+    Free,
+    /// A secret exists and may be replaced.
+    Replace,
+    /// A secret exists and the user keeps it.
+    Keep,
+}
 
-    // Check if secret already exists
-    let exists = client.get_optional(&api_path)?.is_some();
-    if exists {
-        eprintln!(
-            "{} Secret already exists at path '{}'.",
-            "WARNING:".yellow().bold(),
-            kv_path
-        );
-        // Overwriting needs a deliberate answer from a person. With piped
-        // stdin the queued bytes are not that answer, so refuse outright.
-        if !std::io::stdin().is_terminal() {
-            return Err(anyhow::anyhow!(
-                "A secret already exists at '{kv_path}' and stdin is not a terminal, so the overwrite cannot be confirmed. \
-                 Nothing was stored. Run interactively to confirm, or store at a path that is not in use."
-            ));
-        }
-        let overwrite = prompt_with_default("Overwrite? [Y/n]", "Y")?;
-        if overwrite.to_lowercase().starts_with('n') {
-            println!("Skipping storage.");
-            return Ok(());
-        }
+/// Whether to go ahead with something that cannot be undone: `yes` answers
+/// for the user, a terminal is asked, and anything else is refused. Queued
+/// bytes on a pipe are not an answer. `refusal` says what was not done.
+pub fn confirm(question: &str, default_yes: bool, yes: bool, refusal: &str) -> Result<bool> {
+    if yes {
+        return Ok(true);
     }
+    if !std::io::stdin().is_terminal() {
+        anyhow::bail!("{refusal}: stdin is not a terminal, so this cannot be confirmed. Pass --yes to go ahead.");
+    }
+    let (choices, default) = if default_yes { ("[Y/n]", "Y") } else { ("[y/N]", "N") };
+    let answer = prompt_with_default(&format!("{question} {choices}"), default)?;
+    Ok(answer.to_lowercase().starts_with('y'))
+}
 
-    let body = kv_write_body(kv_version, cert_key_name, cert_pem, key_key_name, key_pem);
-
-    client.post(&api_path, &body)?;
-
-    println!(
-        "{}",
-        format!("Certificate and key stored at '{kv_path}' (KV v{kv_version})").green()
+/// Settle, before anything else is done, whether `kv_path` may be written.
+pub fn decide_kv_write(client: &VaultClient, kv_path: &str, kv_version: u8, yes: bool) -> Result<WriteDecision> {
+    let api_path = kv_api_path(kv_path, kv_version)?;
+    if client.get_optional(&api_path)?.is_none() {
+        return Ok(WriteDecision::Free);
+    }
+    warnln!(
+        "{} Secret already exists at path '{}'.",
+        "WARNING:".yellow().bold(),
+        kv_path
     );
-    println!("  Format: base64 PEM certificate, unencrypted private key");
+    let replace = confirm(
+        &format!("Overwrite '{kv_path}'?"),
+        true,
+        yes,
+        &format!("A secret already exists at '{kv_path}' and was not changed"),
+    )?;
+    Ok(if replace {
+        WriteDecision::Replace
+    } else {
+        WriteDecision::Keep
+    })
+}
 
-    Ok(())
+/// What [`kv_store`] writes, and where.
+#[derive(Debug, Clone, Copy)]
+pub struct StoreRequest<'a> {
+    pub kv_path: &'a str,
+    pub kv_version: u8,
+    pub cert_pem: &'a str,
+    pub key_pem: &'a str,
+    pub cert_key_name: &'a str,
+    pub key_key_name: &'a str,
+}
+
+/// What happened to a secret.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct StoreOutcome {
+    pub path: String,
+    pub kv_version: u8,
+    /// False when the user kept the secret that was there.
+    pub stored: bool,
+    /// Whether an existing secret was replaced.
+    pub replaced: bool,
+}
+
+/// Store a certificate and key in Vault KV, following `decision`.
+pub fn kv_store(client: &VaultClient, req: &StoreRequest<'_>, decision: WriteDecision) -> Result<StoreOutcome> {
+    let stored = decision != WriteDecision::Keep;
+    if stored {
+        let api_path = kv_api_path(req.kv_path, req.kv_version)?;
+        let body = kv_write_body(
+            req.kv_version,
+            req.cert_key_name,
+            req.cert_pem,
+            req.key_key_name,
+            req.key_pem,
+        );
+        client.post(&api_path, &body)?;
+    }
+    Ok(StoreOutcome {
+        path: req.kv_path.to_string(),
+        kv_version: req.kv_version,
+        stored,
+        replaced: decision == WriteDecision::Replace,
+    })
 }
 
 /// Read certificate and key from Vault KV.
@@ -185,51 +231,50 @@ pub fn kv_read_cert_key(
 // Validate (read from KV and display)
 // ---------------------------------------------------------------------------
 
+/// How the stored private key relates to the stored certificate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyCheck {
+    Matches,
+    DoesNotMatch,
+    /// The secret has no field with the key name.
+    NotFound,
+    /// The key could not be read; see `key_error`.
+    Unreadable,
+}
+
+/// What [`validate_from_kv`] found.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct StoredCertificate {
+    pub path: String,
+    pub certificates: Vec<CertInfo>,
+    pub private_key: KeyCheck,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_error: Option<String>,
+}
+
 pub fn validate_from_kv(
     client: &VaultClient,
     kv_path: &str,
     cert_key_name: &str,
     key_key_name: &str,
     kv_version: u8,
-) -> Result<()> {
+) -> Result<StoredCertificate> {
     let (cert_pem, key_pem) = kv_read_cert_key(client, kv_path, cert_key_name, key_key_name, kv_version)?;
-
-    println!("{}", format!("=== Certificate from Vault KV: {kv_path} ===").bold());
-    println!();
-
-    display_certificate(&cert_pem);
-
-    // If we have a private key, verify it matches
-    if let Some(ref key) = key_pem {
-        match crate::cert::key_matches_cert_pem(key.as_bytes(), cert_pem.as_bytes()) {
-            Ok(result) => {
-                if result.matches {
-                    println!(
-                        "  {} {}",
-                        "Key verification:".bold(),
-                        "Private key matches certificate".green().bold()
-                    );
-                } else {
-                    println!(
-                        "  {} {}",
-                        "Key verification:".bold(),
-                        "Private key does NOT match certificate".red().bold()
-                    );
-                }
-            }
-            Err(e) => {
-                eprintln!("  {} Failed to verify key: {}", "Key verification:".bold(), e);
-            }
-        }
-    } else {
-        println!(
-            "  {} '{}' key not found — skipping key verification",
-            "Note:".cyan().bold(),
-            key_key_name
-        );
-    }
-
-    Ok(())
+    let (private_key, key_error) = match key_pem {
+        None => (KeyCheck::NotFound, None),
+        Some(key) => match crate::cert::key_matches_cert_pem(key.as_bytes(), cert_pem.as_bytes()) {
+            Ok(result) if result.matches => (KeyCheck::Matches, None),
+            Ok(_) => (KeyCheck::DoesNotMatch, None),
+            Err(e) => (KeyCheck::Unreadable, Some(format!("{e:#}"))),
+        },
+    };
+    Ok(StoredCertificate {
+        path: kv_path.to_string(),
+        certificates: parse_chain(&cert_pem),
+        private_key,
+        key_error,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -250,7 +295,26 @@ pub struct RenewRequest<'a> {
     pub ip_san_overrides: &'a [String],
 }
 
-pub fn renew_certificate(client: &VaultClient, req: &RenewRequest<'_>) -> Result<()> {
+/// What [`renew_certificate`] did.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Renewal {
+    pub path: String,
+    pub kv_version: u8,
+    /// False when the user declined; nothing was issued then.
+    pub renewed: bool,
+    /// The certificate that was stored before.
+    pub previous: CertInfo,
+    /// The new chain, leaf first.
+    pub certificates: Vec<CertInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serial_number: Option<String>,
+}
+
+/// Issue a new certificate for the one stored at a KV path and replace it.
+///
+/// `yes` answers for the overwrite. The answer is settled before the PKI
+/// mount is contacted, so a run that may not store never issues.
+pub fn renew_certificate(client: &VaultClient, req: &RenewRequest<'_>, yes: bool) -> Result<Renewal> {
     let RenewRequest {
         kv_path,
         mount,
@@ -262,131 +326,97 @@ pub fn renew_certificate(client: &VaultClient, req: &RenewRequest<'_>) -> Result
         san_overrides,
         ip_san_overrides,
     } = *req;
-    // Step 1: Read existing cert from KV
-    println!("{}", "=== Certificate Renewal ===".bold());
-    println!();
-    println!("Reading existing certificate from '{kv_path}'...");
-
+    warnln!("Reading existing certificate from '{kv_path}'...");
     let (cert_pem, _) = kv_read_cert_key(client, kv_path, cert_key_name, key_key_name, kv_version)?;
-
-    // Step 2: Parse existing cert to extract CN and SANs
     let opts = CertProcessOpts {
         expired_only: false,
         fingerprint: true,
         extensions: true,
     };
-    let infos = parse_cert_infos_from_pem(&cert_pem, &opts).with_context(|| "Failed to parse existing certificate")?;
-
-    let info = infos
-        .first()
+    let previous = parse_cert_infos_from_pem(&cert_pem, &opts)
+        .with_context(|| "Failed to parse existing certificate")?
+        .into_iter()
+        .next()
         .ok_or_else(|| anyhow::anyhow!("No certificates found in the stored PEM data"))?;
-
-    let cn = info
+    let cn = previous
         .common_name
-        .as_deref()
+        .clone()
         .ok_or_else(|| anyhow::anyhow!("Existing certificate has no Common Name"))?;
 
-    // Use SAN overrides if provided, otherwise extract from existing cert
-    let sans: Vec<String> = if !san_overrides.is_empty() {
-        san_overrides.to_vec()
-    } else {
-        info.subject_alternative_names
+    // Overrides win; otherwise the names of the existing certificate stay.
+    let names = |overrides: &[String], prefix: &str| -> Vec<String> {
+        if !overrides.is_empty() {
+            return overrides.to_vec();
+        }
+        previous
+            .subject_alternative_names
             .iter()
-            .filter_map(|san| san.strip_prefix("DNS:").map(ToString::to_string))
+            .filter_map(|san| san.strip_prefix(prefix).map(ToString::to_string))
             .collect()
     };
+    let sans = names(san_overrides, "DNS:");
+    let ip_sans = names(ip_san_overrides, "IP:");
 
-    let ip_sans: Vec<String> = if !ip_san_overrides.is_empty() {
-        ip_san_overrides.to_vec()
-    } else {
-        info.subject_alternative_names
-            .iter()
-            .filter_map(|san| san.strip_prefix("IP:").map(ToString::to_string))
-            .collect()
-    };
-
-    // Step 3: Display current cert details
-    println!();
-    println!("{}", "Current certificate:".bold());
-    println!("  Common Name  : {}", crate::debug::display_safe(cn));
-    if !sans.is_empty() {
-        println!("  SANs         : {}", crate::debug::display_safe_list(&sans));
-    }
-    if !ip_sans.is_empty() {
-        println!("  IP SANs      : {}", crate::debug::display_safe_list(&ip_sans));
-    }
-    println!("  Issuer       : {}", crate::debug::display_safe(&info.issuer));
-    println!("  Not After    : {}", info.not_after);
-    let status = if info.is_expired {
-        "EXPIRED".red().to_string()
-    } else {
-        "valid".green().to_string()
-    };
-    println!("  Status       : {status}");
-    println!();
-
-    // Step 4: Issue new certificate with same CN + SANs
-    println!("Issuing new certificate from {mount}/issue/{role} ...");
-
-    let new_data = issue_certificate(client, mount, role, cn, &sans, &ip_sans, ttl)?;
-
-    // Step 5: Build full chain
-    let full_chain = build_full_chain(client, &new_data.certificate, &new_data.ca_chain, mount);
-
-    // Step 6: Display new cert
-    println!();
-    println!("{}", "New certificate:".bold());
-    display_certificate(&full_chain);
-
-    // Step 7: Warn and ask for confirmation
-    println!(
-        "{} This will overwrite the existing certificate and private key at '{}'.",
+    warnln!(
+        "{} This replaces the certificate for {} (expires {}) and its private key at '{}'.",
         "WARNING:".yellow().bold(),
+        crate::debug::display_safe(&cn),
+        previous.not_after,
         kv_path
     );
-    println!("  The private key will be replaced.");
-    println!("  Format: base64 PEM certificate, unencrypted private key.");
-
-    // The overwrite needs a deliberate answer from a person; with piped
-    // stdin the queued bytes are not that answer, so abort instead.
-    if !std::io::stdin().is_terminal() {
-        return Err(anyhow::anyhow!(
-            "Renewal needs confirmation to overwrite '{kv_path}', and stdin is not a terminal. \
-             The new certificate was issued but not stored; run interactively to confirm the overwrite."
-        ));
+    let mut renewal = Renewal {
+        path: kv_path.to_string(),
+        kv_version,
+        renewed: false,
+        previous,
+        certificates: Vec::new(),
+        serial_number: None,
+    };
+    if !confirm(
+        &format!("Replace the certificate and key at '{kv_path}'?"),
+        true,
+        yes,
+        &format!("The certificate at '{kv_path}' was not renewed and none was issued"),
+    )? {
+        return Ok(renewal);
     }
-    let confirm = prompt_with_default("Continue? [Y/n]", "Y")?;
-    if confirm.to_lowercase().starts_with('n') {
-        println!("Renewal cancelled.");
-        return Ok(());
-    }
 
-    // Step 8: Overwrite in Vault KV
+    warnln!("Issuing new certificate from {mount}/issue/{role} ...");
+    let new_data = issue_certificate(client, mount, role, &cn, &sans, &ip_sans, ttl)?;
+    let full_chain = build_full_chain(client, &new_data.certificate, &new_data.ca_chain, mount);
     let key_pem = new_data
         .private_key
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("Vault did not return a private key for the new certificate"))?;
+    kv_store(
+        client,
+        &StoreRequest {
+            kv_path,
+            kv_version,
+            cert_pem: &full_chain,
+            key_pem,
+            cert_key_name,
+            key_key_name,
+        },
+        WriteDecision::Replace,
+    )
+    .with_context(|| {
+        format!(
+            "The new certificate (serial {}) was issued but not stored at '{kv_path}'; revoke it if it is not needed",
+            new_data.serial_number.as_deref().unwrap_or("unknown")
+        )
+    })?;
 
-    let api_path = kv_api_path(kv_path, kv_version)?;
-    let body = kv_write_body(kv_version, cert_key_name, &full_chain, key_key_name, key_pem);
-
-    client.post(&api_path, &body)?;
-
-    println!();
-    println!(
-        "{}",
-        format!("Certificate and key successfully renewed and stored at '{kv_path}'")
-            .green()
-            .bold()
-    );
-
-    Ok(())
+    renewal.renewed = true;
+    renewal.certificates = parse_chain(&full_chain);
+    renewal.serial_number = new_data.serial_number.clone();
+    Ok(renewal)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vault::test_support::{fake_vault, test_client};
+    use crate::vault::test_support::{fake_vault, server_pair, test_client};
 
     #[test]
     fn kv_write_body_wraps_v2_in_data_envelope() {
@@ -556,7 +586,7 @@ mod tests {
             (200, r#"{"data":{"data":{"cert":"old"}}}"#.to_string())
         });
         let client = test_client(&addr);
-        let err = kv_store(&client, "secret/certs/app", "CERT", "KEY", "cert", "key", 2)
+        let err = decide_kv_write(&client, "secret/certs/app", 2, false)
             .unwrap_err()
             .to_string();
         assert!(err.contains("stdin is not a terminal"), "{err}");
@@ -566,6 +596,18 @@ mod tests {
             0,
             "nothing may be written when the overwrite cannot be confirmed"
         );
+
+        // `--yes` answers for the user.
+        let decision = decide_kv_write(&client, "secret/certs/app", 2, true).unwrap();
+        assert_eq!(decision, WriteDecision::Replace);
+        let outcome = kv_store(&client, &store("secret/certs/app", 2), decision).unwrap();
+        assert!(outcome.stored && outcome.replaced);
+        assert_eq!(posted.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Keeping the secret writes nothing.
+        let outcome = kv_store(&client, &store("secret/certs/app", 2), WriteDecision::Keep).unwrap();
+        assert!(!outcome.stored);
+        assert_eq!(posted.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -580,7 +622,9 @@ mod tests {
             }
         });
         let client = test_client(&addr);
-        kv_store(&client, "secret/certs/new", "CERT", "KEY", "cert", "key", 1).unwrap();
+        let decision = decide_kv_write(&client, "secret/certs/new", 1, false).unwrap();
+        assert_eq!(decision, WriteDecision::Free);
+        kv_store(&client, &store("secret/certs/new", 1), decision).unwrap();
         assert_eq!(posted.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
@@ -588,9 +632,89 @@ mod tests {
     fn kv_store_never_sends_a_traversing_path() {
         let addr = fake_vault(|_, path| panic!("no request should be made, got {path}"));
         let client = test_client(&addr);
-        let err = kv_store(&client, "secret/../sys/policies/acl/root", "C", "K", "cert", "key", 1)
+        let bad = "secret/../sys/policies/acl/root";
+        let err = decide_kv_write(&client, bad, 1, true).unwrap_err().to_string();
+        assert!(err.contains("'..'"), "{err}");
+        let err = kv_store(&client, &store(bad, 1), WriteDecision::Free)
             .unwrap_err()
             .to_string();
         assert!(err.contains("'..'"), "{err}");
+    }
+
+    fn store(kv_path: &str, kv_version: u8) -> StoreRequest<'_> {
+        StoreRequest {
+            kv_path,
+            kv_version,
+            cert_pem: "CERT",
+            key_pem: "KEY",
+            cert_key_name: "cert",
+            key_key_name: "key",
+        }
+    }
+
+    /// Renew against a fake Vault; returns the result and every request made.
+    fn renew(yes: bool, kv_write_status: u16) -> (Result<Renewal>, Vec<String>) {
+        let (cert, key) = server_pair();
+        let stored = serde_json::json!({ "data": { "cert": cert, "key": key } }).to_string();
+        let issued = serde_json::json!({
+            "data": { "certificate": cert, "private_key": key, "ca_chain": [], "serial_number": "0a:0b" }
+        })
+        .to_string();
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let addr = fake_vault(move |method, path| {
+            seen.lock().unwrap().push(format!("{method} {path}"));
+            match (method, path) {
+                ("GET", "/v1/secret/app") => (200, stored.clone()),
+                ("POST", "/v1/pki/issue/web") => (200, issued.clone()),
+                ("POST", "/v1/secret/app") => (kv_write_status, "{}".to_string()),
+                _ => (404, "{}".to_string()),
+            }
+        });
+        let result = renew_certificate(
+            &test_client(&addr),
+            &RenewRequest {
+                kv_path: "secret/app",
+                mount: "pki",
+                role: "web",
+                ttl: "24h",
+                cert_key_name: "cert",
+                key_key_name: "key",
+                kv_version: 1,
+                san_overrides: &[],
+                ip_san_overrides: &[],
+            },
+            yes,
+        );
+        let requests = requests.lock().unwrap().clone();
+        (result, requests)
+    }
+
+    #[test]
+    fn renew_without_an_answer_issues_nothing() {
+        if std::io::stdin().is_terminal() {
+            return;
+        }
+        let (result, requests) = renew(false, 200);
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("none was issued") && err.contains("--yes"), "{err}");
+        assert_eq!(requests, ["GET /v1/secret/app"], "the PKI mount is never contacted");
+    }
+
+    #[test]
+    fn renew_with_yes_issues_and_stores() {
+        let (result, requests) = renew(true, 200);
+        let renewal = result.unwrap();
+        assert!(renewal.renewed);
+        assert_eq!(renewal.serial_number.as_deref(), Some("0a:0b"));
+        assert!(!renewal.certificates.is_empty());
+        assert!(requests.contains(&"POST /v1/secret/app".to_string()), "{requests:?}");
+    }
+
+    #[test]
+    fn renew_names_the_certificate_it_could_not_store() {
+        let (result, _) = renew(true, 403);
+        let err = format!("{:#}", result.unwrap_err());
+        assert!(err.contains("0a:0b") && err.contains("not stored"), "{err}");
     }
 }

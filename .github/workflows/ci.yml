@@ -75,7 +75,7 @@ jobs:
           pip install --quiet pyyaml click
           # release_paths.py writes release=true|false; anything it cannot
           # classify counts as code.
-          if python scripts/ci/release_paths.py --before "$BASE" --after "$HEAD" --title "" | grep -q '^release=false'; then
+          if python scripts/ci/release_paths.py decide --before "$BASE" --after "$HEAD" --title "" | grep -q '^release=false'; then
             echo "Documentation only: skipping the build and test jobs."
             echo "code=false" >> "$GITHUB_OUTPUT"
           else
@@ -318,7 +318,10 @@ jobs:
         run: ruff format --check ../../scripts
 
       - name: Mypy (build scripts)
-        run: mypy --strict ../../scripts/build_wheels.py ../../scripts/sync_defaults.py ../../scripts/gen_cipher_table.py ../../scripts/fetch_aws_tls_policies.py ../../scripts/check_cli_deps.py ../../scripts/check_openssl_floor.py ../../scripts/check_exceptions.py ../../scripts/check_display_safe.py ../../scripts/ci/openssl_pin.py ../../scripts/ci/extras_requirements.py ../../scripts/ci/openssl_upstream.py ../../scripts/ci/release_paths.py ../../scripts/check_docs_commands.py ../../scripts/ci/release_check.py ../../scripts/gen_typed_tools.py ../../scripts/ci/pin_extras.py ../../scripts/gen_trust_anchors.py ../../scripts/gen_root_stores.py
+        run: mypy --strict ../../scripts/build_wheels.py ../../scripts/sync_defaults.py ../../scripts/gen_cipher_table.py ../../scripts/fetch_aws_tls_policies.py ../../scripts/check_cli_deps.py ../../scripts/check_openssl_floor.py ../../scripts/check_exceptions.py ../../scripts/check_display_safe.py ../../scripts/check_capped_reads.py ../../scripts/ci/toolchain_pin.py ../../scripts/ci/openssl_pin.py ../../scripts/ci/extras_requirements.py ../../scripts/ci/openssl_upstream.py ../../scripts/ci/release_paths.py ../../scripts/check_docs_commands.py ../../scripts/ci/release_check.py ../../scripts/gen_typed_tools.py ../../scripts/ci/pin_extras.py ../../scripts/gen_trust_anchors.py ../../scripts/gen_root_stores.py
+
+      - name: Every file read in src/ has a size cap
+        run: python ../../scripts/check_capped_reads.py
 
       - name: Defaults in step with src/limits.rs
         run: python ../../scripts/sync_defaults.py --check
@@ -417,6 +420,16 @@ jobs:
           chmod +x docs-bin/dcert docs-bin/dcert-mcp
           pip install --quiet pyyaml click
           python scripts/check_docs_commands.py commands --bin-dir docs-bin
+
+      - name: Check the exit code table against src/cli.rs
+        run: python scripts/check_docs_commands.py exit-codes
+
+      - name: Completion scripts and manual page
+        run: |
+          docs-bin/dcert completions bash | bash -n
+          for shell in zsh fish powershell elvish; do test -n "$(docs-bin/dcert completions "$shell")"; done
+          docs-bin/dcert man > dcert.1
+          man --warnings -l dcert.1 > /dev/null
 
       - name: Check the dcert-mcp environment table against config.yaml
         run: python scripts/check_docs_commands.py env-table
@@ -559,7 +572,8 @@ jobs:
   auto-tag:
     name: Auto-tag release
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    needs: [ test, test-post-quantum, security-audit, msrv, cipher-table, tls-policy-catalogue ]
+    # Every test job: a tag must not be cut before all of them have passed.
+    needs: [ test, test-post-quantum, security-audit, msrv, cipher-table, tls-policy-catalogue, python-lint, python-mcp, integration-test ]
     # `release` guards every job that holds a publishing secret or writes a
     # release. The PyPI jobs keep the environment their trusted publisher names.
     environment: release
@@ -597,26 +611,17 @@ jobs:
         run: |
           pip install --quiet pyyaml click
           SINCE=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)
-          python scripts/ci/release_paths.py --before "$SINCE" --after "$AFTER" --title "$TITLE"
+          python scripts/ci/release_paths.py decide --before "$SINCE" --after "$AFTER" --title "$TITLE"
 
+      # major, minor or patch from the commit titles since the last tag; the
+      # rule is in CLAUDE.md and scripts/ci/release_paths.py.
       - name: Determine next version
         id: version
+        env:
+          AFTER: ${{ github.sha }}
         run: |
-          # Get the latest semver tag
-          LATEST_TAG=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)
-          if [ -z "$LATEST_TAG" ]; then
-            NEXT="0.1.0"
-          else
-            # Strip 'v' prefix and split
-            CURRENT="${LATEST_TAG#v}"
-            MAJOR=$(echo "$CURRENT" | cut -d. -f1)
-            MINOR=$(echo "$CURRENT" | cut -d. -f2)
-            PATCH=$(echo "$CURRENT" | cut -d. -f3 | cut -d- -f1)
-            NEXT="${MAJOR}.${MINOR}.$((PATCH + 1))"
-          fi
-          echo "version=${NEXT}" >> "$GITHUB_OUTPUT"
-          echo "tag=v${NEXT}" >> "$GITHUB_OUTPUT"
-          echo "Next version: ${NEXT} (tag: v${NEXT})"
+          SINCE=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)
+          python scripts/ci/release_paths.py next-version --since "$SINCE" --after "$AFTER"
 
       - name: Check if tag already exists
         id: check_tag
@@ -704,14 +709,17 @@ jobs:
     # Pin to ubuntu-22.04 so binaries link against GLIBC 2.35 and work on
     # Ubuntu 22.04+.  ubuntu-latest resolves to 24.04 (GLIBC 2.39) which
     # breaks dcert-mcp on older distros.
-    runs-on: ubuntu-22.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     needs: [ test, auto-tag ]
     if: always() && needs.test.result == 'success' && (needs.auto-tag.result == 'success' || needs.auto-tag.result == 'skipped')
     strategy:
       matrix:
-        target:
-          - x86_64-unknown-linux-gnu
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1161,7 +1169,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-22.04, macos-15-intel, macos-latest, windows-latest ]
+        os: [ ubuntu-22.04, ubuntu-22.04-arm, macos-15-intel, macos-latest, windows-latest ]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1185,6 +1193,36 @@ jobs:
           pip install --quiet uv==0.13.9
           python scripts/ci/wheel_install_check.py wheels
 
+  # The Linux wheel links the host's OpenSSL 3 (libssl.so.3). This job records
+  # whether it starts on a distribution whose default OpenSSL is newer: a
+  # report, not a gate, because the requirement is documented.
+  wheel-fedora:
+    name: Wheel on Fedora 45 (report)
+    needs: [ build-platform-wheels ]
+    if: needs.build-platform-wheels.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download the wheels
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-wheels-platform
+          path: wheels
+
+      - name: Install and start dcert
+        run: |
+          cat > check.sh <<'EOF'
+          set -eu
+          dnf -q -y install python3-pip openssl-libs >/dev/null
+          pip install --quiet --no-index --find-links /wheels dcert
+          rpm -q openssl-libs
+          if dcert --version; then echo "result: dcert starts"; else echo "result: dcert does not start"; fi
+          dnf -q -y install openssl3-libs >/dev/null 2>&1 || dnf -q -y install openssl3 >/dev/null 2>&1 || true
+          if dcert --version >/dev/null 2>&1; then echo "with the OpenSSL 3 package: dcert starts"; else echo "with the OpenSSL 3 package: dcert does not start"; fi
+          EOF
+          docker run --rm -v "$PWD/wheels:/wheels:ro" -v "$PWD/check.sh:/check.sh:ro" fedora:45 bash /check.sh 2>&1 | tee result.txt
+          { echo "### dcert wheel on Fedora 45"; echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
   # Docker image reuses the Linux binary from the build-linux job instead
   # of recompiling from source, cutting build time from ~30min to ~30sec.
   # Builds the image from the Linux binary on every run (pull requests too)
@@ -1203,17 +1241,27 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Download Linux x86_64 artifact
+      - name: Download the Linux artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dcert-x86_64-unknown-linux-gnu
+          pattern: dcert-*-unknown-linux-gnu
+          merge-multiple: true
           path: ./docker-bin
 
+      # The Dockerfile copies docker-bin/<TARGETARCH>/.
       - name: Extract binaries for Docker
         run: |
           cd docker-bin
-          tar xzf dcert-x86_64-unknown-linux-gnu.tar.gz
-          chmod +x dcert dcert-mcp
+          mkdir amd64 arm64
+          tar xzf dcert-x86_64-unknown-linux-gnu.tar.gz -C amd64
+          tar xzf dcert-aarch64-unknown-linux-gnu.tar.gz -C arm64
+          chmod +x */dcert */dcert-mcp
+
+      # The arm64 image runs apt-get and useradd under emulation.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -1225,6 +1273,20 @@ jobs:
           push: false
           load: true
           tags: dcert:scan
+
+      - name: Build and start the arm64 image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/arm64
+          push: false
+          load: true
+          tags: dcert:arm64
+
+      - name: Run both images
+        run: |
+          docker run --rm --entrypoint dcert dcert:scan --version
+          docker run --rm --platform linux/arm64 --entrypoint dcert dcert:arm64 --version
 
       # Fixable critical and high findings fail the job; unfixed ones are
       # reported but cannot be acted on until the base image updates.
@@ -1269,18 +1331,27 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Download Linux x86_64 artifact
+      - name: Download the Linux artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dcert-x86_64-unknown-linux-gnu
+          pattern: dcert-*-unknown-linux-gnu
+          merge-multiple: true
           path: ./docker-bin
 
+      # The Dockerfile copies docker-bin/<TARGETARCH>/.
       - name: Extract binaries for Docker
         run: |
           cd docker-bin
-          tar xzf dcert-x86_64-unknown-linux-gnu.tar.gz
-          chmod +x dcert dcert-mcp
-          ls -la
+          mkdir amd64 arm64
+          tar xzf dcert-x86_64-unknown-linux-gnu.tar.gz -C amd64
+          tar xzf dcert-aarch64-unknown-linux-gnu.tar.gz -C arm64
+          chmod +x */dcert */dcert-mcp
+
+      # The arm64 image runs apt-get and useradd under emulation.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
 
       - name: Docker meta
         id: meta
@@ -1310,6 +1381,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
+          platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -1326,7 +1398,7 @@ jobs:
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           IMAGE: ghcr.io/${{ github.repository }}
-        run: cosign sign --yes "${IMAGE,,}@${DIGEST}"
+        run: cosign sign --yes --recursive "${IMAGE,,}@${DIGEST}"
 
   create-homebrew-formula:
     name: Create Homebrew Formula
@@ -1345,6 +1417,12 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dcert-x86_64-unknown-linux-gnu
+          path: ./artifacts
+
+      - name: Download Linux aarch64 artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dcert-aarch64-unknown-linux-gnu
           path: ./artifacts
 
       - name: Download macOS x86_64 artifact
@@ -1366,6 +1444,7 @@ jobs:
           REPO_URL="https://github.com/${{ github.repository }}"
 
           # Calculate SHA256 checksums
+          LINUX_ARM_SHA256=$(sha256sum artifacts/dcert-aarch64-unknown-linux-gnu.tar.gz | cut -d' ' -f1)
           LINUX_SHA256=$(sha256sum artifacts/dcert-x86_64-unknown-linux-gnu.tar.gz | cut -d' ' -f1)
           MACOS_X86_SHA256=$(sha256sum artifacts/dcert-x86_64-apple-darwin.tar.gz | cut -d' ' -f1)
           MACOS_ARM_SHA256=$(sha256sum artifacts/dcert-aarch64-apple-darwin.tar.gz | cut -d' ' -f1)
@@ -1378,6 +1457,9 @@ jobs:
             version "VERSION_PLACEHOLDER"
             license "MIT"
 
+            # The binaries load libssl.so.3 / libssl.3.dylib at run time.
+            depends_on "openssl@3"
+
             on_macos do
               on_intel do
                 url "https://github.com/SCGIS-Wales/dcert/releases/download/vVERSION_PLACEHOLDER/dcert-x86_64-apple-darwin.tar.gz"
@@ -1386,6 +1468,8 @@ jobs:
                 def install
                   bin.install "dcert"
                   bin.install "dcert-mcp"
+                  generate_completions_from_executable(bin/"dcert", "completions")
+                  (man1/"dcert.1").write Utils.safe_popen_read(bin/"dcert", "man")
                 end
               end
 
@@ -1396,6 +1480,8 @@ jobs:
                 def install
                   bin.install "dcert"
                   bin.install "dcert-mcp"
+                  generate_completions_from_executable(bin/"dcert", "completions")
+                  (man1/"dcert.1").write Utils.safe_popen_read(bin/"dcert", "man")
                 end
               end
             end
@@ -1408,6 +1494,20 @@ jobs:
                 def install
                   bin.install "dcert"
                   bin.install "dcert-mcp"
+                  generate_completions_from_executable(bin/"dcert", "completions")
+                  (man1/"dcert.1").write Utils.safe_popen_read(bin/"dcert", "man")
+                end
+              end
+
+              on_arm do
+                url "https://github.com/SCGIS-Wales/dcert/releases/download/vVERSION_PLACEHOLDER/dcert-aarch64-unknown-linux-gnu.tar.gz"
+                sha256 "LINUX_ARM_SHA256_PLACEHOLDER"
+
+                def install
+                  bin.install "dcert"
+                  bin.install "dcert-mcp"
+                  generate_completions_from_executable(bin/"dcert", "completions")
+                  (man1/"dcert.1").write Utils.safe_popen_read(bin/"dcert", "man")
                 end
               end
             end
@@ -1421,9 +1521,11 @@ jobs:
           # Replace placeholders with actual values
           sed -i "s|VERSION_PLACEHOLDER|$VERSION|g" dcert.rb
           sed -i "s|LINUX_X86_SHA256_PLACEHOLDER|$LINUX_SHA256|g" dcert.rb
+          sed -i "s|LINUX_ARM_SHA256_PLACEHOLDER|$LINUX_ARM_SHA256|g" dcert.rb
           sed -i "s|MACOS_X86_SHA256_PLACEHOLDER|$MACOS_X86_SHA256|g" dcert.rb
           sed -i "s|MACOS_ARM_SHA256_PLACEHOLDER|$MACOS_ARM_SHA256|g" dcert.rb
 
+          ruby -c dcert.rb
           echo "Generated formula:"
           cat dcert.rb
 
@@ -1484,6 +1586,12 @@ jobs:
         with:
           name: dcert-x86_64-unknown-linux-gnu
           path: ./artifacts/dcert-x86_64-unknown-linux-gnu
+
+      - name: Download Linux aarch64 artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dcert-aarch64-unknown-linux-gnu
+          path: ./artifacts/dcert-aarch64-unknown-linux-gnu
 
       - name: Download Windows x86_64 artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1568,7 +1676,7 @@ jobs:
 
           ### Homebrew (recommended — macOS and Linux)
 
-          Homebrew is the recommended installation method. The formula installs the prebuilt binaries on macOS (Intel and Apple Silicon) and Linux x86_64 (glibc 2.34 or later).
+          Homebrew is the recommended installation method. The formula installs the prebuilt binaries on macOS (Intel and Apple Silicon) and Linux (x86_64 and aarch64, glibc 2.34 or later), and Homebrew's \`openssl@3\`.
 
           \`\`\`bash
           brew install scgis-wales/tap/dcert
@@ -1590,6 +1698,7 @@ jobs:
           | Platform | Wheel suffix |
           | --- | --- |
           | Linux x86_64 (glibc 2.34+: RHEL 9, Ubuntu 22.04, Debian 12 and later) | \`py3-none-manylinux_2_34_x86_64.whl\` |
+          | Linux aarch64 (glibc 2.34+) | \`py3-none-manylinux_2_34_aarch64.whl\` |
           | macOS Intel (10.15+) | \`py3-none-macosx_10_15_x86_64.whl\` |
           | macOS Apple Silicon (11+) | \`py3-none-macosx_11_0_arm64.whl\` |
           | Windows x86_64 | \`py3-none-win_amd64.whl\` |
@@ -1623,6 +1732,13 @@ jobs:
           # Verify the build provenance (needs the GitHub CLI)
           gh attestation verify dcert-x86_64-unknown-linux-gnu.tar.gz --repo ${REPO}
           tar xzf dcert-x86_64-unknown-linux-gnu.tar.gz
+          sudo install -m 0755 dcert dcert-mcp /usr/local/bin/
+
+          # Linux (aarch64, glibc 2.34+)
+          curl -fsSLO https://github.com/${REPO}/releases/download/${TAG}/dcert-aarch64-unknown-linux-gnu.tar.gz
+          # Verify the build provenance (needs the GitHub CLI)
+          gh attestation verify dcert-aarch64-unknown-linux-gnu.tar.gz --repo ${REPO}
+          tar xzf dcert-aarch64-unknown-linux-gnu.tar.gz
           sudo install -m 0755 dcert dcert-mcp /usr/local/bin/
           \`\`\`
 
@@ -1893,7 +2009,7 @@ jobs:
           mkdir dist
           cp all/dcert-[0-9]*.whl dist/
           ls -la dist/
-          [ "$(ls dist/*.whl | wc -l)" -eq 4 ] || { echo "::error::expected 4 wheels"; exit 1; }
+          [ "$(ls dist/*.whl | wc -l)" -eq 5 ] || { echo "::error::expected 5 wheels"; exit 1; }
           if ls dist/*-none-any.whl dist/*.tar.gz > /dev/null 2>&1; then
             echo "::error::only platform wheels with bundled binaries are published"; exit 1
           fi
@@ -1966,7 +2082,7 @@ jobs:
           mkdir dist
           cp all/dcert_mcp-*.whl dist/
           ls -la dist/
-          [ "$(ls dist/*.whl | wc -l)" -eq 4 ] || { echo "::error::expected 4 wheels"; exit 1; }
+          [ "$(ls dist/*.whl | wc -l)" -eq 5 ] || { echo "::error::expected 5 wheels"; exit 1; }
           if ls dist/*-none-any.whl dist/*.tar.gz > /dev/null 2>&1; then
             echo "::error::only platform wheels with bundled binaries are published"; exit 1
           fi
@@ -2024,7 +2140,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest, macos-latest, windows-latest ]
+        os: [ ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest ]
     defaults:
       run:
         shell: bash
@@ -2132,8 +2248,11 @@ jobs:
             dcert-mcp) DISTS="dcert_mcp" ;;
             *) DISTS="dcert dcert_mcp" ;;
           esac
+          PLATFORMS="manylinux_2_34_x86_64 macosx_10_15_x86_64 macosx_11_0_arm64 win_amd64"
+          # Linux aarch64 wheels exist from 5.0.0.
+          [ "${VERSION%%.*}" -lt 5 ] || PLATFORMS="$PLATFORMS manylinux_2_34_aarch64"
           for dist in $DISTS; do
-            for platform in manylinux_2_34_x86_64 macosx_10_15_x86_64 macosx_11_0_arm64 win_amd64; do
+            for platform in $PLATFORMS; do
               [ -f "$dist-$VERSION-py3-none-$platform.whl" ] || { echo "::error::$dist $platform wheel missing from $TAG"; exit 1; }
               grep -q " $dist-$VERSION-py3-none-$platform.whl\$" SHA256SUMS || { echo "::error::$dist $platform wheel is not in SHA256SUMS"; exit 1; }
             done
@@ -2167,7 +2286,8 @@ jobs:
       - name: Select the dcert wheels
         run: |
           mkdir dist && cp all/dcert-[0-9]*.whl dist/
-          [ "$(ls dist/*.whl | wc -l)" -eq 4 ] || { echo "::error::expected 4 wheels"; exit 1; }
+          # recover-guard has checked the exact set for this version.
+          [ "$(ls dist/*.whl | wc -l)" -ge 4 ] || { echo "::error::expected at least 4 wheels"; exit 1; }
 
       - name: Publish to PyPI (attempt 1)
         id: publish1
@@ -2210,7 +2330,8 @@ jobs:
       - name: Select the dcert-mcp wheels
         run: |
           mkdir dist && cp all/dcert_mcp-[0-9]*.whl dist/
-          [ "$(ls dist/*.whl | wc -l)" -eq 4 ] || { echo "::error::expected 4 wheels"; exit 1; }
+          # recover-guard has checked the exact set for this version.
+          [ "$(ls dist/*.whl | wc -l)" -ge 4 ] || { echo "::error::expected at least 4 wheels"; exit 1; }
 
       - name: Publish to PyPI (attempt 1)
         id: publish1
