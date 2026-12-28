@@ -64,7 +64,8 @@ nothing (documentation, plans) do not cut a release and wait under
 - Every file dcert reads has the 10 MiB limit, including PFX files, keys, CA bundles and the
   Vault token file.
 - On Windows a private key file is restricted to the current user before the key is written,
-  and `icacls` is started by its full path.
+  `icacls` is started by its full path, and entries for SYSTEM and Administrators that a new
+  file can carry are removed.
 
 ## 4.0.23 (2026-12-23)
 

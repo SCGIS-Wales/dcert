@@ -778,17 +778,22 @@ pub fn restrict_file_permissions(path: &str) {
         warn_unrestricted(path, "USERNAME contains unexpected characters");
         return;
     }
-    // Remove inherited permissions, then grant full control only to the current user.
+    // `/reset` drops the entries a new file can hold in its own right (Windows
+    // may add SYSTEM and Administrators), `/inheritance:r` the inherited ones.
+    // Then the current user is the only one granted access.
     // icacls is available on all modern Windows versions (Vista+). It is named
     // by its full path: a search of PATH could find a planted one.
     let system_root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     let icacls = Path::new(&system_root).join("System32").join("icacls.exe");
-    let stripped = Command::new(&icacls).args([path, "/inheritance:r"]).output();
-    let granted = Command::new(&icacls)
-        .args([path, "/grant:r", &format!("{username}:F")])
-        .output();
-    let ok = matches!((&stripped, &granted),
-        (Ok(s), Ok(g)) if s.status.success() && g.status.success());
+    let grant = format!("{username}:F");
+    let steps: [&[&str]; 3] = [&["/reset"], &["/inheritance:r"], &["/grant:r", &grant]];
+    let ok = steps.iter().all(|step| {
+        Command::new(&icacls)
+            .arg(path)
+            .args(*step)
+            .output()
+            .is_ok_and(|out| out.status.success())
+    });
     if !ok {
         warn_unrestricted(path, "icacls did not complete successfully");
     }
