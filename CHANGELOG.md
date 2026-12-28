@@ -10,6 +10,8 @@ nothing (documentation, plans) do not cut a release and wait under
 
 ## Unreleased
 
+## 5.0.0 (2026-12-28)
+
 ### Breaking
 
 - Commands that write files (`csr create`, `convert`, `vault issue`, `vault sign`,
