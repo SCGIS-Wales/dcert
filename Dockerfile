@@ -1,6 +1,8 @@
 # Lightweight Docker image that copies pre-built binaries from CI.
 # No Rust compilation — the build-linux job already produces the binaries.
-# Uses debian-slim (glibc) since binaries are built with x86_64-unknown-linux-gnu.
+# Uses debian-slim (glibc) since binaries are built with *-unknown-linux-gnu.
+# docker-bin/amd64 and docker-bin/arm64 hold the binaries of each architecture;
+# buildx sets TARGETARCH.
 # trixie ships OpenSSL 3.5 LTS, so the image negotiates the RFC 10024 hybrid
 # post quantum groups (X25519MLKEM768) out of the box; bookworm (OpenSSL 3.0)
 # left public support on 2026-09-07.
@@ -19,8 +21,8 @@ RUN groupadd --system --gid 10001 dcert \
     && useradd --system --uid 10001 --gid dcert --create-home \
        --home-dir /home/dcert --shell /usr/sbin/nologin dcert
 
-COPY docker-bin/dcert /usr/local/bin/dcert
-COPY docker-bin/dcert-mcp /usr/local/bin/dcert-mcp
+ARG TARGETARCH
+COPY docker-bin/${TARGETARCH}/dcert docker-bin/${TARGETARCH}/dcert-mcp /usr/local/bin/
 RUN chmod 0755 /usr/local/bin/dcert /usr/local/bin/dcert-mcp
 
 USER dcert:dcert

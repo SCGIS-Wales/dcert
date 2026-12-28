@@ -32,6 +32,10 @@ const CLI_ONLY: &[(&str, &str)] = &[
     ("no-diagnose", "MCP parameter arrives with plan PR 7.1"),
     ("kb-file", "MCP parameter arrives with plan PR 7.1"),
     ("sort-expiry", "MCP parameter arrives with plan PR 7.1"),
+    ("jobs", "a probe tool takes one target"),
+    ("schema", "prints a document about the CLI's output, no probe"),
+    ("color", "the server reads JSON, which has no colour"),
+    ("quiet", "the tools return stderr notes to the client"),
 ];
 
 const TARGET: &str = "https://api.example.com";
@@ -89,6 +93,7 @@ fn sample(property: &str) -> Map<String, Value> {
         "cert_password" => json!("not-a-real-password"),
         "ca_cert" => json!("ca.pem"),
         "output_path" => json!("chain.pem"),
+        "overwrite" => json!(true),
         other => panic!("no sample for probe tool property `{other}`; add one to keep the parity test complete"),
     };
     Map::from_iter([(property.to_string(), value)])
@@ -178,7 +183,9 @@ fn every_probe_tool_property_maps_to_a_flag_the_cli_accepts() {
     check_tool::<DiagnoseEndpointParams>(&mut sent);
     check_tool::<ValidateCertificateParams>(&mut sent);
 
-    let cmd = Cli::command();
+    let mut cmd = Cli::command();
+    // Give the subcommands the global options too.
+    cmd.build();
     let check = cmd.find_subcommand("check").expect("check subcommand");
     let missing: Vec<String> = check
         .get_arguments()

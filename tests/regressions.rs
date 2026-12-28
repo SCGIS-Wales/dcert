@@ -145,9 +145,9 @@ fn watch_mode_stops_cleanly_on_ctrl_c() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn dcert --watch");
-    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let mut stderr = BufReader::new(child.stderr.take().expect("stderr"));
     let mut line = String::new();
-    while stdout.read_line(&mut line).expect("read") > 0 && !line.contains("Watch iteration 1") {
+    while stderr.read_line(&mut line).expect("read") > 0 && !line.contains("Watch iteration 1") {
         line.clear();
     }
     // Let the first report finish so the loop is sleeping.
@@ -167,7 +167,7 @@ fn watch_mode_stops_cleanly_on_ctrl_c() {
         std::thread::sleep(Duration::from_millis(50));
     };
     let mut rest = String::new();
-    std::io::Read::read_to_string(&mut stdout, &mut rest).expect("read rest");
+    std::io::Read::read_to_string(&mut stderr, &mut rest).expect("read rest");
     assert_eq!(exit.code(), Some(0), "cooperative stop exits 0");
     assert!(rest.contains("Watch stopped."), "{rest}");
 }

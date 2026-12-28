@@ -2,7 +2,6 @@
 
 use anyhow::{Context, Result};
 use colored::*;
-use std::fs;
 use std::io::IsTerminal;
 
 use super::{VaultClient, read_json, read_text, truncate_upstream_error, vault_connection_error};
@@ -15,6 +14,10 @@ use crate::csr::prompt_required;
 /// Discover the Vault token. Checks VAULT_TOKEN env var first, then ~/.vault-token file.
 pub fn discover_vault_token() -> Result<String> {
     discover_vault_token_from(std::env::var("VAULT_TOKEN").ok(), home_dir())
+}
+
+fn read_token_file(path: &std::path::Path) -> Result<String> {
+    crate::fileio::read_capped_string(path, crate::limits::MAX_INPUT_FILE_BYTES, "Vault token file")
 }
 
 /// Core token discovery logic, testable without env var manipulation.
@@ -33,9 +36,7 @@ fn discover_vault_token_from(env_token: Option<String>, home: Option<std::path::
         if token_path.exists() {
             // Zeroized once trimmed, so the raw file contents (which may carry
             // a trailing newline) do not linger on the heap.
-            let token = zeroize::Zeroizing::new(
-                fs::read_to_string(&token_path).with_context(|| format!("Failed to read {}", token_path.display()))?,
-            );
+            let token = zeroize::Zeroizing::new(read_token_file(&token_path)?);
             let token = token.trim().to_string();
             if !token.is_empty() {
                 return Ok(token);
@@ -100,7 +101,7 @@ impl VaultTlsSettings {
     /// Print the insecure warning once, when verification is off.
     pub fn warn_if_insecure(&self) {
         if self.skip_verify {
-            eprintln!(
+            warnln!(
                 "{} {}",
                 "WARNING:".yellow().bold(),
                 "TLS certificate verification is disabled for Vault. Connection is NOT secure.".yellow()
@@ -127,26 +128,17 @@ impl VaultTlsSettings {
 }
 
 /// Which login method to use with Vault.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VaultAuthMethod {
+    /// The token in VAULT_TOKEN or ~/.vault-token
+    #[value(name = "token")]
     Token,
+    /// Log in with an LDAP user name and password
+    #[value(name = "ldap")]
     Ldap,
+    /// Log in with an AppRole role_id and secret_id
+    #[value(name = "approle")]
     AppRole,
-}
-
-impl std::str::FromStr for VaultAuthMethod {
-    type Err = anyhow::Error;
-
-    fn from_str(s: &str) -> Result<Self> {
-        match s {
-            "token" => Ok(Self::Token),
-            "ldap" => Ok(Self::Ldap),
-            "approle" => Ok(Self::AppRole),
-            other => Err(anyhow::anyhow!(
-                "Invalid auth method '{other}': must be \"token\", \"ldap\", or \"approle\""
-            )),
-        }
-    }
 }
 
 /// Credentials for a Vault LDAP or AppRole login.
@@ -334,7 +326,7 @@ pub fn discover_role_from_token(client: &VaultClient) -> Result<Option<String>> 
             let err_str = format!("{e}");
             if err_str.contains("Permission denied") || err_str.contains("Not found") {
                 if client.debug {
-                    eprintln!("  {} token lookup-self failed (non-fatal): {}", "DEBUG:".dimmed(), e);
+                    errln!("  {} token lookup-self failed (non-fatal): {}", "DEBUG:".dimmed(), e);
                 }
                 return Ok(None);
             }
@@ -348,18 +340,18 @@ pub fn discover_role_from_token(client: &VaultClient) -> Result<Option<String>> 
         .unwrap_or_default();
 
     if client.debug {
-        eprintln!("  {} Token policies: {:?}", "DEBUG:".dimmed(), policies);
+        errln!("  {} Token policies: {:?}", "DEBUG:".dimmed(), policies);
     }
 
     let roles = extract_roles_from_policies(&policies);
 
     if client.debug {
-        eprintln!("  {} Extracted roles: {:?}", "DEBUG:".dimmed(), roles);
+        errln!("  {} Extracted roles: {:?}", "DEBUG:".dimmed(), roles);
     }
 
     if roles.is_empty() {
         if client.debug {
-            eprintln!(
+            errln!(
                 "  {} No roles found (expecting policies with 3+ dot-separated segments, e.g. prefix.rolename.permission)",
                 "DEBUG:".dimmed()
             );
@@ -368,7 +360,7 @@ pub fn discover_role_from_token(client: &VaultClient) -> Result<Option<String>> 
     }
 
     if roles.len() == 1 {
-        eprintln!(
+        warnln!(
             "  {} Inferred role '{}' from token policies",
             "Auto:".cyan().bold(),
             roles[0]
@@ -387,11 +379,11 @@ pub fn discover_role_from_token(client: &VaultClient) -> Result<Option<String>> 
             roles.join(", ")
         ));
     }
-    eprintln!("{}", "Available roles (from token policies):".bold());
+    errln!("{}", "Available roles (from token policies):".bold());
     for (i, role) in roles.iter().enumerate() {
-        eprintln!("  {}. {}", i + 1, role);
+        errln!("  {}. {}", i + 1, role);
     }
-    eprintln!();
+    errln!();
 
     let selection = prompt_required(&format!("Select role [1-{}]", roles.len()))?;
     let idx: usize = selection
@@ -472,7 +464,7 @@ impl TokenSource {
         }
         let file_token = home
             .map(|h| h.join(".vault-token"))
-            .and_then(|p| fs::read_to_string(p).ok());
+            .and_then(|p| read_token_file(&p).ok());
         if file_token.as_deref().map(str::trim) == Some(token) {
             return Self::TokenFile;
         }
@@ -503,16 +495,16 @@ pub fn print_vault_connectivity(client: &VaultClient, addr: &str, token: &str) {
 
 /// Print Vault connectivity info with the token's known source.
 pub fn print_vault_connectivity_from(client: &VaultClient, addr: &str, token: &str, source: TokenSource) {
-    eprintln!("{}", "Vault connectivity:".bold());
-    eprintln!("  VAULT_ADDR : {addr}");
-    eprintln!("  Token      : {} (from {})", mask_token(token), source.label());
+    warnln!("{}", "Vault connectivity:".bold());
+    warnln!("  VAULT_ADDR : {addr}");
+    warnln!("  Token      : {} (from {})", mask_token(token), source.label());
 
     // Query Vault health endpoint (unauthenticated) to verify connectivity and show version
     if client.debug {
         match vault_health_check(client) {
             Ok(health) => {
                 if let Some(ref version) = health.version {
-                    eprintln!("  Vault ver  : {}", version.green());
+                    warnln!("  Vault ver  : {}", version.green());
                 }
                 let status_str = if health.sealed {
                     "SEALED".red().bold().to_string()
@@ -525,18 +517,18 @@ pub fn print_vault_connectivity_from(client: &VaultClient, addr: &str, token: &s
                 } else {
                     "active".green().to_string()
                 };
-                eprintln!("  Status     : {status_str}");
+                warnln!("  Status     : {status_str}");
                 if let Some(ref cluster) = health.cluster_name {
-                    eprintln!("  Cluster    : {cluster}");
+                    warnln!("  Cluster    : {cluster}");
                 }
                 if let Some(ref cluster_id) = health.cluster_id {
-                    eprintln!("  Cluster ID : {cluster_id}");
+                    warnln!("  Cluster ID : {cluster_id}");
                 }
                 if let Some(ref dr_mode) = health.replication_dr_mode {
-                    eprintln!("  DR mode    : {dr_mode}");
+                    warnln!("  DR mode    : {dr_mode}");
                 }
                 if let Some(ref perf_mode) = health.replication_perf_mode {
-                    eprintln!("  Perf repl  : {perf_mode}");
+                    warnln!("  Perf repl  : {perf_mode}");
                 }
                 if let Some(ref expiry) = health.license_expiry {
                     // Parse the expiry to check for warnings
@@ -545,35 +537,35 @@ pub fn print_vault_connectivity_from(client: &VaultClient, addr: &str, token: &s
                             let now = time::OffsetDateTime::now_utc();
                             let days_left = (expiry_dt - now).whole_days();
                             if days_left < 0 {
-                                eprintln!(
+                                warnln!(
                                     "  License    : {} (expired {} days ago)",
                                     "EXPIRED".red().bold(),
                                     -days_left
                                 );
                             } else if days_left <= 30 {
-                                eprintln!(
+                                warnln!(
                                     "  {} Vault license expires in {} days ({})",
                                     "WARNING:".yellow().bold(),
                                     days_left,
                                     expiry
                                 );
                             } else {
-                                eprintln!("  License    : expires {expiry} ({days_left} days)");
+                                warnln!("  License    : expires {expiry} ({days_left} days)");
                             }
                         }
                         Err(_) => {
-                            eprintln!("  License    : expires {expiry}");
+                            warnln!("  License    : expires {expiry}");
                         }
                     }
                 }
             }
             Err(e) => {
-                eprintln!("  Health     : {} ({})", "unavailable".red(), e);
+                warnln!("  Health     : {} ({})", "unavailable".red(), e);
             }
         }
     }
 
-    eprintln!();
+    warnln!("");
 }
 
 /// Vault health check response fields.
@@ -622,6 +614,7 @@ fn vault_health_check(client: &VaultClient) -> Result<VaultHealth> {
 mod tests {
     use super::*;
     use crate::vault::test_support::{ENV_LOCK, fake_vault, test_client};
+    use std::fs;
 
     #[test]
     fn test_token_from_env() {

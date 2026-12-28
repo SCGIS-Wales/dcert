@@ -373,6 +373,23 @@ impl ChainScope {
         }
     }
 
+    /// The scope the top certificate of the presented chain suggests: a self
+    /// issued one is a root, private unless it is a known public root. An
+    /// intermediate says nothing, since a public server omits its root.
+    pub fn from_top(top_der: &[u8], is_public_root: bool) -> Self {
+        use x509_parser::prelude::FromDer;
+        match x509_parser::certificate::X509Certificate::from_der(top_der) {
+            Ok((_, top)) if top.subject() == top.issuer() => {
+                if is_public_root {
+                    Self::PublicTls
+                } else {
+                    Self::Private
+                }
+            }
+            _ => Self::Unknown,
+        }
+    }
+
     fn program_name(self) -> Option<&'static str> {
         match self {
             Self::Program("x9_financial") => Some("the X9 Financial PKI"),
@@ -425,7 +442,8 @@ pub fn check_chain_compliance_in(infos: &[CertInfo], scope: ChainScope) -> Chain
 /// intermediate and the chain is treated as public.
 fn chain_looks_private(infos: &[CertInfo]) -> bool {
     infos
-        .last()
+        .iter()
+        .max_by_key(|c| c.index)
         .is_some_and(|top| top.subject == top.issuer && top.is_public_root != Some(true))
 }
 

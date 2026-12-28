@@ -132,9 +132,14 @@ pub struct ConvertResult {
     pub warnings: Vec<String>,
 }
 
+/// Read an input file with the size cap every other input has.
+fn read_input(path: &str, what: &str) -> Result<Vec<u8>> {
+    crate::fileio::read_capped(Path::new(path), crate::limits::MAX_INPUT_FILE_BYTES, what)
+}
+
 /// Convert a PKCS12/PFX file to PEM certificate + key files.
-pub fn pfx_to_pem(input: &str, password: &str, output_dir: &str) -> Result<ConvertResult> {
-    let p12_data = fs::read(input).with_context(|| format!("Failed to read PKCS12 file: {input}"))?;
+pub fn pfx_to_pem(input: &str, password: &str, output_dir: &str, on_existing: OnExisting) -> Result<ConvertResult> {
+    let p12_data = zeroize::Zeroizing::new(read_input(input, "PKCS12 file")?);
 
     let pkcs12 = Pkcs12::from_der(&p12_data).with_context(|| format!("Failed to parse PKCS12 file: {input}"))?;
 
@@ -145,6 +150,19 @@ pub fn pfx_to_pem(input: &str, password: &str, output_dir: &str) -> Result<Conve
     // Ensure output directory exists
     fs::create_dir_all(output_dir).with_context(|| format!("Failed to create output directory: {output_dir}"))?;
 
+    // Check every destination first, so an existing file stops the conversion
+    // before any other is written.
+    let has_ca = parsed.ca.as_ref().is_some_and(|c| !c.is_empty());
+    for (name, present) in [
+        ("cert.pem", parsed.cert.is_some()),
+        ("key.pem", parsed.pkey.is_some()),
+        ("ca.pem", has_ca),
+    ] {
+        if present {
+            check_output_path(Path::new(&output_file_path(output_dir, name)?), on_existing)?;
+        }
+    }
+
     let mut output_files = Vec::new();
     let mut cert_subject = None;
     let mut key_type = None;
@@ -153,7 +171,7 @@ pub fn pfx_to_pem(input: &str, password: &str, output_dir: &str) -> Result<Conve
     if let Some(ref cert) = parsed.cert {
         let cert_pem = cert.to_pem().with_context(|| "Failed to encode certificate as PEM")?;
         let cert_path = output_file_path(output_dir, "cert.pem")?;
-        write_public_file(&cert_path, &cert_pem)
+        write_public_file(&cert_path, &cert_pem, on_existing)
             .with_context(|| format!("Failed to write certificate: {cert_path}"))?;
         output_files.push(cert_path);
 
@@ -167,7 +185,7 @@ pub fn pfx_to_pem(input: &str, password: &str, output_dir: &str) -> Result<Conve
                 .with_context(|| "Failed to encode private key as PEM")?,
         );
         let key_path = output_file_path(output_dir, "key.pem")?;
-        write_private_file(&key_path, &key_pem)?;
+        write_private_file(&key_path, &key_pem, on_existing)?;
         output_files.push(key_path);
 
         key_type = Some(key_type_name(pkey));
@@ -186,7 +204,7 @@ pub fn pfx_to_pem(input: &str, password: &str, output_dir: &str) -> Result<Conve
             ca_pem.push_str(&String::from_utf8_lossy(&pem_bytes));
         }
         let ca_path = output_file_path(output_dir, "ca.pem")?;
-        write_public_file(&ca_path, ca_pem.as_bytes())
+        write_public_file(&ca_path, ca_pem.as_bytes(), on_existing)
             .with_context(|| format!("Failed to write CA certificates: {ca_path}"))?;
         output_files.push(ca_path);
     }
@@ -210,12 +228,12 @@ pub fn pem_to_pfx(
     password: &str,
     output: &str,
     ca_path: Option<&str>,
+    on_existing: OnExisting,
 ) -> Result<ConvertResult> {
-    let cert_pem = fs::read(cert_path).with_context(|| format!("Failed to read certificate file: {cert_path}"))?;
+    check_output_path(Path::new(output), on_existing)?;
+    let cert_pem = read_input(cert_path, "certificate file")?;
     // Zeroizing: the PEM bytes hold the private key and are wiped on drop.
-    let key_pem = fs::read(key_path)
-        .map(zeroize::Zeroizing::new)
-        .with_context(|| format!("Failed to read private key file: {key_path}"))?;
+    let key_pem = zeroize::Zeroizing::new(read_input(key_path, "private key file")?);
 
     let cert = X509::from_pem(&cert_pem).with_context(|| format!("Failed to parse PEM certificate: {cert_path}"))?;
     let pkey =
@@ -232,7 +250,7 @@ pub fn pem_to_pfx(
 
     let mut ca_count = 0;
     if let Some(ca_file) = ca_path {
-        let ca_pem = fs::read(ca_file).with_context(|| format!("Failed to read CA certificate file: {ca_file}"))?;
+        let ca_pem = read_input(ca_file, "CA certificate file")?;
         let ca_certs =
             X509::stack_from_pem(&ca_pem).with_context(|| format!("Failed to parse CA certificates: {ca_file}"))?;
         ca_count = ca_certs.len();
@@ -241,7 +259,7 @@ pub fn pem_to_pfx(
 
     let pkcs12 = builder.build2(password).with_context(|| "Failed to build PKCS12")?;
     let der = pkcs12.to_der().with_context(|| "Failed to serialize PKCS12 to DER")?;
-    write_private_file(output, &der).with_context(|| format!("Failed to write PKCS12 file: {output}"))?;
+    write_private_file(output, &der, on_existing).with_context(|| format!("Failed to write PKCS12 file: {output}"))?;
 
     Ok(ConvertResult {
         input_format: "PEM".to_string(),
@@ -268,12 +286,12 @@ pub fn create_keystore(
     password: &str,
     output: &str,
     alias: &str,
+    on_existing: OnExisting,
 ) -> Result<ConvertResult> {
-    let cert_pem = fs::read(cert_path).with_context(|| format!("Failed to read certificate file: {cert_path}"))?;
+    check_output_path(Path::new(output), on_existing)?;
+    let cert_pem = read_input(cert_path, "certificate file")?;
     // Zeroizing: the PEM bytes hold the private key and are wiped on drop.
-    let key_pem = fs::read(key_path)
-        .map(zeroize::Zeroizing::new)
-        .with_context(|| format!("Failed to read private key file: {key_path}"))?;
+    let key_pem = zeroize::Zeroizing::new(read_input(key_path, "private key file")?);
 
     let certs =
         X509::stack_from_pem(&cert_pem).with_context(|| format!("Failed to parse PEM certificates: {cert_path}"))?;
@@ -340,7 +358,7 @@ pub fn create_keystore(
         .build2(password)
         .with_context(|| "Failed to build PKCS12 keystore")?;
     let der = pkcs12.to_der().with_context(|| "Failed to serialize keystore")?;
-    write_private_file(output, &der).with_context(|| format!("Failed to write keystore: {output}"))?;
+    write_private_file(output, &der, on_existing).with_context(|| format!("Failed to write keystore: {output}"))?;
 
     Ok(ConvertResult {
         input_format: "PEM".to_string(),
@@ -370,11 +388,13 @@ pub fn create_truststore(
     password: &str,
     output: &str,
     allow_non_ca: bool,
+    on_existing: OnExisting,
 ) -> Result<ConvertResult> {
+    check_output_path(Path::new(output), on_existing)?;
     let mut all_certs: Vec<X509> = Vec::new();
 
     for path in cert_paths {
-        let pem_data = fs::read(path).with_context(|| format!("Failed to read certificate file: {path}"))?;
+        let pem_data = read_input(path, "certificate file")?;
         let certs =
             X509::stack_from_pem(&pem_data).with_context(|| format!("Failed to parse PEM certificates: {path}"))?;
         all_certs.extend(certs);
@@ -547,7 +567,7 @@ pub fn create_truststore(
         .build2(password)
         .with_context(|| "Failed to build PKCS12 truststore")?;
     let der = pkcs12.to_der().with_context(|| "Failed to serialize truststore")?;
-    write_private_file(output, &der).with_context(|| format!("Failed to write truststore: {output}"))?;
+    write_private_file(output, &der, on_existing).with_context(|| format!("Failed to write truststore: {output}"))?;
 
     Ok(ConvertResult {
         input_format: "PEM".to_string(),
@@ -576,91 +596,143 @@ fn vec_to_stack(certs: Vec<X509>) -> Result<Stack<X509>> {
 /// unknowingly leaving a private key world-readable.
 #[cfg(any(unix, windows))]
 fn warn_unrestricted(path: &str, detail: &str) {
-    eprintln!(
+    warnln!(
         "warning: could not restrict permissions on '{path}' ({detail}). \
          This file may contain a private key — secure it manually."
     );
 }
 
-/// Write key material or a keystore so it is never world readable, even for
-/// an instant. Any existing file (or symlink) at `path` is removed first and
-/// the new file is created with mode 0600 on Unix; on Windows the ACL is
-/// restricted immediately after the write.
-pub fn write_private_file(path: &str, contents: &[u8]) -> Result<()> {
-    write_replacing_links(Path::new(path), contents, Some(0o600))?;
-    #[cfg(not(unix))]
-    restrict_file_permissions(path);
+/// What a writer does when the output file already exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnExisting {
+    /// Fail and leave the file as it is.
+    Refuse,
+    /// Replace it (`--force`).
+    Replace,
+}
+
+impl OnExisting {
+    /// From a `--force` flag.
+    pub fn from_force(force: bool) -> Self {
+        if force { Self::Replace } else { Self::Refuse }
+    }
+}
+
+fn already_exists(path: &Path) -> anyhow::Error {
+    anyhow::anyhow!(
+        "'{}' already exists and was not changed; pass --force to replace it",
+        path.display()
+    )
+}
+
+/// Check that `path` may be written before any work is done for it: free, or
+/// with [`OnExisting::Replace`] a file or a symbolic link. A device, a FIFO,
+/// a socket or a directory is never replaced.
+pub fn check_output_path(path: &Path, on_existing: OnExisting) -> Result<()> {
+    let existing = match fs::symlink_metadata(path) {
+        Ok(existing) => existing,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("Failed to inspect output path: {}", path.display())),
+    };
+    if on_existing == OnExisting::Refuse {
+        return Err(already_exists(path));
+    }
+    if !(existing.is_file() || existing.file_type().is_symlink()) {
+        anyhow::bail!("Refusing to overwrite '{}': it is not a regular file", path.display());
+    }
     Ok(())
 }
 
-/// Remove whatever is at `path` and create the file fresh, with `mode` on Unix
-/// when one is given.
+/// Write key material or a keystore, readable by its owner only.
+pub fn write_private_file(path: &str, contents: &[u8], on_existing: OnExisting) -> Result<()> {
+    write_atomically(Path::new(path), contents, true, on_existing)
+}
+
+/// Write a file that carries no secret (a CSR, a certificate chain); its mode
+/// is left to the process umask.
+pub fn write_public_file(path: &str, contents: &[u8], on_existing: OnExisting) -> Result<()> {
+    write_atomically(Path::new(path), contents, false, on_existing)
+}
+
+/// Write `contents` to a temporary file beside `path`, then move it into
+/// place in one step.
 ///
-/// `create_new` is what makes this safe rather than merely tidy. Checking for a
-/// symlink and then writing leaves a window in which one can be planted, and an
-/// ordinary write would follow it; `create_new` fails instead, so the worst
-/// outcome of losing that race is an error rather than a write to a file the
-/// caller never named. Creating the file rather than truncating it is also what
-/// lets the mode apply from the first byte, so key material is never world
-/// readable even for an instant.
-fn write_replacing_links(path: &Path, contents: &[u8], mode: Option<u32>) -> Result<()> {
+/// A failure at any point leaves an existing file as it was. Neither step
+/// follows a symbolic link at `path`: the move replaces the link itself. A
+/// private file has mode 0600 (an owner only ACL on Windows) before its first
+/// byte is written.
+fn write_atomically(path: &Path, contents: &[u8], private: bool, on_existing: OnExisting) -> Result<()> {
     use std::io::Write;
 
+    check_output_path(path, on_existing)?;
     let shown = path.display();
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
 
-    match fs::symlink_metadata(path) {
-        Ok(_) => fs::remove_file(path).with_context(|| format!("Failed to replace existing file: {shown}"))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e).with_context(|| format!("Failed to inspect output path: {shown}")),
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".dcert-").suffix(".tmp");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // The umask applies to the public mode, as for any other new file.
+        builder.permissions(fs::Permissions::from_mode(if private { 0o600 } else { 0o666 }));
     }
+    let mut file = builder
+        .tempfile_in(dir)
+        .with_context(|| format!("Failed to create file: {shown}"))?;
+    if private {
+        restrict_file_permissions(&file.path().to_string_lossy());
+    }
+    file.write_all(contents)
+        .and_then(|()| file.as_file().sync_all())
+        .with_context(|| format!("Failed to write file: {shown}"))?;
 
+    match on_existing {
+        OnExisting::Replace => {
+            file.persist(path)
+                .map_err(|e| e.error)
+                .with_context(|| format!("Failed to replace file: {shown}"))?;
+        }
+        OnExisting::Refuse => match file.persist_noclobber(path) {
+            Ok(_) => {}
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => return Err(already_exists(path)),
+            // A file system without hard links cannot move a file without the
+            // risk of replacing one, so create the file directly there.
+            Err(e) => write_directly(path, contents, private)
+                .with_context(|| format!("Failed to create file: {shown} ({})", e.error))?,
+        },
+    }
+    Ok(())
+}
+
+/// Create `path` and write it, for file systems that cannot move a file into
+/// place without replacing. The file is removed again when the write fails.
+fn write_directly(path: &Path, contents: &[u8], private: bool) -> Result<()> {
+    use std::io::Write;
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
-    if let Some(mode) = mode {
+    if private {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(mode);
+        options.mode(0o600);
     }
-    #[cfg(not(unix))]
-    let _ = mode;
-
-    let mut file = options
-        .open(path)
-        .with_context(|| format!("Failed to create file: {shown}"))?;
-    file.write_all(contents)
-        .with_context(|| format!("Failed to write file: {shown}"))?;
-    file.sync_all().ok();
+    let mut file = options.open(path)?;
+    if private {
+        restrict_file_permissions(&path.to_string_lossy());
+    }
+    if let Err(e) = file.write_all(contents).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(e.into());
+    }
     Ok(())
 }
 
-/// Write a file that carries no secret, refusing to follow a symlink at the
-/// destination. The contents are public (a CSR, a certificate chain), so the
-/// mode is left to the process umask; what matters is that an attacker cannot
-/// pre-plant a link at the output path and redirect the write elsewhere.
-pub fn write_public_file(path: &str, contents: &[u8]) -> Result<()> {
-    write_replacing_links(Path::new(path), contents, None)
-}
-
-/// Write a report to a path the user named. An existing regular file is
-/// replaced, as by the convert commands; anything else at `path` (a symlink, a
-/// device, a FIFO) is an error, so the write never lands elsewhere. `private`
-/// restricts the file to its owner.
-pub(crate) fn write_new_file(path: &Path, contents: &[u8], private: bool) -> Result<()> {
-    if let Ok(existing) = fs::symlink_metadata(path)
-        && !existing.is_file()
-    {
-        anyhow::bail!("Refusing to overwrite '{}': it is not a regular file", path.display());
-    }
-    if private {
-        write_private_file(&path.to_string_lossy(), contents)
-    } else {
-        write_replacing_links(path, contents, None)
-    }
-}
-
-/// Resolve `name` inside `output_dir`, refusing to write through a symlink
-/// so `--output-dir` pointed at an attacker prepared directory cannot
-/// overwrite arbitrary files.
+/// Resolve `name` inside `output_dir`, refusing to write through a symlinked
+/// directory, so `--output-dir` pointed at an attacker prepared directory
+/// cannot place files elsewhere.
 pub fn output_file_path(output_dir: &str, name: &str) -> Result<String> {
     let dir = Path::new(output_dir);
     if fs::symlink_metadata(dir)
@@ -706,14 +778,22 @@ pub fn restrict_file_permissions(path: &str) {
         warn_unrestricted(path, "USERNAME contains unexpected characters");
         return;
     }
-    // Remove inherited permissions, then grant full control only to the current user.
-    // icacls is available on all modern Windows versions (Vista+).
-    let stripped = Command::new("icacls").args([path, "/inheritance:r"]).output();
-    let granted = Command::new("icacls")
-        .args([path, "/grant:r", &format!("{username}:F")])
-        .output();
-    let ok = matches!((&stripped, &granted),
-        (Ok(s), Ok(g)) if s.status.success() && g.status.success());
+    // `/reset` drops the entries a new file can hold in its own right (Windows
+    // may add SYSTEM and Administrators), `/inheritance:r` the inherited ones.
+    // Then the current user is the only one granted access.
+    // icacls is available on all modern Windows versions (Vista+). It is named
+    // by its full path: a search of PATH could find a planted one.
+    let system_root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let icacls = Path::new(&system_root).join("System32").join("icacls.exe");
+    let grant = format!("{username}:F");
+    let steps: [&[&str]; 3] = [&["/reset"], &["/inheritance:r"], &["/grant:r", &grant]];
+    let ok = steps.iter().all(|step| {
+        Command::new(&icacls)
+            .arg(path)
+            .args(*step)
+            .output()
+            .is_ok_and(|out| out.status.success())
+    });
     if !ok {
         warn_unrestricted(path, "icacls did not complete successfully");
     }
@@ -739,6 +819,13 @@ mod tests {
     use openssl::x509::{X509, X509NameBuilder};
     use tempfile::TempDir;
 
+    /// A new password for each use.
+    fn random_password() -> String {
+        let mut bytes = [0u8; 16];
+        openssl::rand::rand_bytes(&mut bytes).unwrap();
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
     /// A random password per test run: no credential is written in the test
     /// sources, and the round trips prove the password is really applied.
     fn test_password() -> String {
@@ -758,7 +845,7 @@ mod tests {
         let link = dir.path().join("key.pem");
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
-        write_private_file(link.to_str().unwrap(), b"SECRET").unwrap();
+        write_private_file(link.to_str().unwrap(), b"SECRET", OnExisting::Replace).unwrap();
 
         // The symlink was replaced by a regular file; the target is untouched.
         assert!(!fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
@@ -777,7 +864,7 @@ mod tests {
         let link = dir.path().join("request.csr");
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
-        write_public_file(link.to_str().unwrap(), b"CSR").unwrap();
+        write_public_file(link.to_str().unwrap(), b"CSR", OnExisting::Replace).unwrap();
 
         assert!(!fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(fs::read(&target).unwrap(), b"do not touch");
@@ -792,7 +879,7 @@ mod tests {
         let link = dir.path().join("chain.pem");
         std::os::unix::fs::symlink(&absent, &link).unwrap();
 
-        write_public_file(link.to_str().unwrap(), b"PEM").unwrap();
+        write_public_file(link.to_str().unwrap(), b"PEM", OnExisting::Replace).unwrap();
 
         assert!(!absent.exists(), "the write must not have followed the link");
         assert_eq!(fs::read(&link).unwrap(), b"PEM");
@@ -811,6 +898,91 @@ mod tests {
 
         let ok = output_file_path(dir.path().to_str().unwrap(), "key.pem").unwrap();
         assert!(ok.ends_with("key.pem"));
+    }
+
+    fn names_in(dir: &TempDir) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn an_existing_file_is_kept_unless_replacing() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("key.pem");
+        let shown = path.to_str().unwrap();
+        fs::write(&path, "the only copy").unwrap();
+
+        let err = write_private_file(shown, b"new", OnExisting::Refuse).unwrap_err();
+        assert!(
+            err.to_string().contains("already exists") && err.to_string().contains("--force"),
+            "{err}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "the only copy");
+
+        write_private_file(shown, b"new", OnExisting::Replace).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(names_in(&dir), ["key.pem"], "no temporary file is left");
+    }
+
+    #[test]
+    fn a_failed_write_leaves_nothing_behind() {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir(dir.path().join("out")).unwrap();
+        for on_existing in [OnExisting::Refuse, OnExisting::Replace] {
+            let target = dir.path().join("out");
+            assert!(write_private_file(target.to_str().unwrap(), b"x", on_existing).is_err());
+        }
+        assert_eq!(names_in(&dir), ["out"]);
+        assert!(write_public_file(dir.path().join("no/such").to_str().unwrap(), b"x", OnExisting::Refuse).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_device_is_never_replaced() {
+        let err = check_output_path(Path::new("/dev/null"), OnExisting::Replace).unwrap_err();
+        assert!(err.to_string().contains("not a regular file"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_private_file_is_owner_only_and_a_public_one_is_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new().unwrap();
+        let mode = |name: &str| fs::metadata(dir.path().join(name)).unwrap().permissions().mode() & 0o777;
+        write_private_file(dir.path().join("key").to_str().unwrap(), b"k", OnExisting::Refuse).unwrap();
+        write_public_file(dir.path().join("csr").to_str().unwrap(), b"c", OnExisting::Refuse).unwrap();
+        fs::write(dir.path().join("plain"), "p").unwrap();
+        assert_eq!(mode("key"), 0o600);
+        assert_eq!(mode("csr"), mode("plain"), "the umask decides, as for any new file");
+    }
+
+    #[test]
+    fn direct_writes_refuse_an_existing_file() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("f");
+        write_directly(&path, b"one", true).unwrap();
+        assert!(write_directly(&path, b"two", true).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"one");
+    }
+
+    /// Private from its first byte: only the current user is on the ACL.
+    #[cfg(windows)]
+    #[test]
+    fn a_private_file_grants_the_current_user_only() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("key.pem");
+        write_private_file(path.to_str().unwrap(), b"k", OnExisting::Refuse).unwrap();
+        let out = std::process::Command::new(r"C:\Windows\System32\icacls.exe")
+            .arg(&path)
+            .output()
+            .unwrap();
+        let acl = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(acl.matches(":(").count(), 1, "{acl}");
+        assert!(!acl.contains("(I)"), "nothing is inherited: {acl}");
     }
 
     #[cfg(unix)]
@@ -912,7 +1084,8 @@ mod tests {
         let (cert_path, key_path) = write_pem_files(&dir, &pkey, &cert);
         let pfx_path = dir.path().join("test.pfx").to_str().unwrap().to_string();
 
-        let result = pem_to_pfx(&cert_path, &key_path, "testpass", &pfx_path, None).unwrap();
+        let password = random_password();
+        let result = pem_to_pfx(&cert_path, &key_path, &password, &pfx_path, None, OnExisting::Refuse).unwrap();
         assert_eq!(result.input_format, "PEM");
         assert_eq!(result.output_format, "PKCS12/PFX");
         assert!(result.cert_subject.is_some());
@@ -922,7 +1095,7 @@ mod tests {
         // Now convert back
         let out_dir = dir.path().join("out");
         let out_dir_str = out_dir.to_str().unwrap().to_string();
-        let result2 = pfx_to_pem(&pfx_path, "testpass", &out_dir_str).unwrap();
+        let result2 = pfx_to_pem(&pfx_path, &password, &out_dir_str, OnExisting::Refuse).unwrap();
         assert_eq!(result2.input_format, "PKCS12/PFX");
         assert_eq!(result2.output_format, "PEM");
         assert!(result2.output_files.iter().any(|f| f.ends_with("cert.pem")));
@@ -936,9 +1109,17 @@ mod tests {
         let (cert_path, key_path) = write_pem_files(&dir, &pkey, &cert);
         let pfx_path = dir.path().join("test.pfx").to_str().unwrap().to_string();
 
-        pem_to_pfx(&cert_path, &key_path, "correctpass", &pfx_path, None).unwrap();
+        pem_to_pfx(
+            &cert_path,
+            &key_path,
+            &random_password(),
+            &pfx_path,
+            None,
+            OnExisting::Refuse,
+        )
+        .unwrap();
 
-        let result = pfx_to_pem(&pfx_path, "wrongpass", "/tmp/out");
+        let result = pfx_to_pem(&pfx_path, &random_password(), "/tmp/out", OnExisting::Refuse);
         assert!(result.is_err());
     }
 
@@ -955,7 +1136,15 @@ mod tests {
         let ca_path_str = ca_path.to_str().unwrap();
 
         let pfx_path = dir.path().join("test.pfx").to_str().unwrap().to_string();
-        let result = pem_to_pfx(&cert_path, &key_path, &password, &pfx_path, Some(ca_path_str)).unwrap();
+        let result = pem_to_pfx(
+            &cert_path,
+            &key_path,
+            &password,
+            &pfx_path,
+            Some(ca_path_str),
+            OnExisting::Refuse,
+        )
+        .unwrap();
         assert_eq!(result.ca_certs_count, 1);
     }
 
@@ -967,7 +1156,15 @@ mod tests {
         let (cert_path, key_path) = write_pem_files(&dir, &pkey, &cert);
         let ks_path = dir.path().join("keystore.p12").to_str().unwrap().to_string();
 
-        let result = create_keystore(&cert_path, &key_path, &password, &ks_path, "myalias").unwrap();
+        let result = create_keystore(
+            &cert_path,
+            &key_path,
+            &password,
+            &ks_path,
+            "myalias",
+            OnExisting::Refuse,
+        )
+        .unwrap();
         assert_eq!(result.output_format, "PKCS12 KeyStore");
         assert!(result.cert_subject.is_some());
 
@@ -1004,6 +1201,7 @@ mod tests {
             &password,
             &ts_path,
             true,
+            OnExisting::Refuse,
         )
         .unwrap();
 
@@ -1101,6 +1299,7 @@ mod tests {
             &password,
             ts_path.to_str().unwrap(),
             false, // strict mode
+            OnExisting::Refuse,
         );
         assert!(result.is_err(), "strict mode should reject leaf certs");
         let err = format!("{}", result.unwrap_err());
@@ -1125,6 +1324,7 @@ mod tests {
             &password,
             ts_path.to_str().unwrap(),
             true, // allow_non_ca
+            OnExisting::Refuse,
         )
         .unwrap();
         assert_eq!(result.ca_certs_count, 1);
@@ -1146,7 +1346,14 @@ mod tests {
         let p = ca_path.to_str().unwrap().to_string();
 
         // Pass the same path twice — same fingerprint → dedupe to 1.
-        let result = create_truststore(&[p.clone(), p], &password, ts_path.to_str().unwrap(), false).unwrap();
+        let result = create_truststore(
+            &[p.clone(), p],
+            &password,
+            ts_path.to_str().unwrap(),
+            false,
+            OnExisting::Refuse,
+        )
+        .unwrap();
         assert_eq!(result.ca_certs_count, 1, "duplicates should be deduped");
         assert!(
             result.warnings.iter().any(|w| w.contains("duplicate")),
@@ -1176,6 +1383,7 @@ mod tests {
             &password,
             ks_path.to_str().unwrap(),
             "server",
+            OnExisting::Refuse,
         )
         .unwrap();
         assert!(
@@ -1207,6 +1415,7 @@ mod tests {
             &password,
             ks_path.to_str().unwrap(),
             "server",
+            OnExisting::Refuse,
         )
         .unwrap();
         assert!(
@@ -1237,6 +1446,7 @@ mod tests {
             &password,
             &pfx_path,
             None,
+            OnExisting::Refuse,
         );
     }
 }

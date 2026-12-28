@@ -128,7 +128,7 @@ pub fn redact_key_material(text: &str) -> String {
 /// Print a debug section header to stderr.
 pub fn dbg_section(enabled: bool, section: &str) {
     if enabled {
-        eprintln!("{}", format!("* --- {section} ---").dimmed());
+        errln!("{}", format!("* --- {section} ---").dimmed());
     }
 }
 
@@ -138,7 +138,7 @@ macro_rules! debug_log {
     ($enabled:expr_2021, $($arg:tt)*) => {
         if $enabled {
             use colored::Colorize as _;
-            eprintln!("{} {}", "*".dimmed(), format!($($arg)*));
+            $crate::errln!("{} {}", "*".dimmed(), format!($($arg)*));
         }
     };
 }

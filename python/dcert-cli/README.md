@@ -37,11 +37,16 @@ dcert convert pfx-to-pem client.pfx --password secret --output-dir ./certs
 | Platform | Wheel tag |
 | --- | --- |
 | Linux x86_64, glibc 2.34+ (RHEL 9, Ubuntu 22.04, Debian 12 and later) | `manylinux_2_34_x86_64` |
+| Linux aarch64, glibc 2.34+ | `manylinux_2_34_aarch64` |
 | macOS Intel 10.15+ | `macosx_10_15_x86_64` |
 | macOS Apple Silicon 11+ | `macosx_11_0_arm64` |
 | Windows x86_64 | `win_amd64` |
 
-On any other platform (Linux aarch64, musl, Windows arm64) ask for `dcert>=4`:
+The Linux and macOS executables use the OpenSSL 3 of the host and do not start
+without it: `libssl.so.3` on Linux (package `libssl3` or `openssl-libs`), and
+Homebrew's `openssl@3` on macOS. The Windows executable needs nothing.
+
+On any other platform (musl, Windows arm64) ask for `dcert>=4`:
 pip then reports "No matching distribution found" instead of falling back to
 the old platform independent 3.0.77 package. Use the Docker image
 (`docker run --rm --entrypoint dcert ghcr.io/scgis-wales/dcert:latest example.com`)

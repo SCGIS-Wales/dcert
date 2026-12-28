@@ -605,9 +605,13 @@ pub fn read_capped(resp: Response, cap: usize, what: &str) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
+fn read_ca_input(path: &Path) -> Result<Vec<u8>> {
+    crate::fileio::read_capped(path, crate::limits::MAX_INPUT_FILE_BYTES, "CA certificate file")
+}
+
 /// Parse every certificate in a PEM bundle.
 pub fn load_ca_file(path: &str) -> Result<Vec<X509>> {
-    let pem = fs::read(path).with_context(|| format!("Failed to read CA certificate file: {path}"))?;
+    let pem = read_ca_input(Path::new(path))?;
     let certs = X509::stack_from_pem(&pem).with_context(|| format!("Failed to parse CA certificate from: {path}"))?;
     if certs.is_empty() {
         anyhow::bail!("No certificates found in CA file: {path}");
@@ -626,7 +630,7 @@ pub fn load_ca_dir(dir: &str) -> Result<Vec<X509>> {
         if !is_ca_file(&path) {
             continue;
         }
-        if let Ok(pem) = fs::read(&path)
+        if let Ok(pem) = read_ca_input(&path)
             && let Ok(parsed) = X509::stack_from_pem(&pem)
         {
             certs.extend(parsed);

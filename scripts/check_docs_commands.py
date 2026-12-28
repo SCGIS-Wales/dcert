@@ -11,11 +11,14 @@ blocks and inline code) and in the release notes template:
 * a flag the binary has that no document mentions fails, unless it is listed
   under ``undocumented_ok`` with a reason;
 * the MCP tool table in the README must list exactly the tools the server
-  returns from ``tools/list``.
+  returns from ``tools/list``;
+* the exit code table in the README must list exactly the constants of
+  ``cli::exit_code`` (``exit-codes``, which needs no binary).
 
 Usage::
 
     python scripts/check_docs_commands.py commands --bin-dir target/release
+    python scripts/check_docs_commands.py exit-codes
 
 """
 
@@ -397,6 +400,48 @@ def commands(bin_dir: Path, config_path: Path) -> None:
         sys.exit(1)
     flags = sum(len(n.flags) for t in trees.values() for n in walk(t))
     click.echo(f"documentation matches: {flags} flags, {len(served)} MCP tools")
+
+
+EXIT_CODE_CONST = re.compile(r"^    pub const ([A-Z_]+): i32 = (\d+);", re.MULTILINE)
+EXIT_CODE_ROW = re.compile(r"^\|\s*(\d+)\s*\|")
+EXIT_CODE_HEADING = "### Exit codes"
+
+
+def exit_code_constants(source: str) -> dict[int, str]:
+    """``{code: name}`` from the ``exit_code`` module of ``src/cli.rs``."""
+    module = source[source.index("pub mod exit_code {") :]
+    module = module[: module.index("\n}\n")]
+    return {int(value): name for name, value in EXIT_CODE_CONST.findall(module)}
+
+
+def exit_code_problems(source: str, readme: str) -> list[str]:
+    """Differences between the constants and the README table."""
+    constants = exit_code_constants(source)
+    section = readme[readme.index(EXIT_CODE_HEADING) + len(EXIT_CODE_HEADING) :]
+    section = section.split("\n#", 1)[0]
+    rows = {int(m[1]) for line in section.splitlines() if (m := EXIT_CODE_ROW.match(line))}
+    problems = [
+        f"exit code {code} ({name}) has no row in the README table"
+        for code, name in constants.items()
+        if code not in rows
+    ]
+    problems += [
+        f"the README table lists exit code {code}, which does not exist"
+        for code in sorted(rows - set(constants))
+    ]
+    return problems
+
+
+@main.command("exit-codes")
+def exit_codes() -> None:
+    """The exit code table in the README against cli::exit_code."""
+    source = (ROOT / "src" / "cli.rs").read_text(encoding="utf-8")
+    problems = exit_code_problems(source, (ROOT / "README.md").read_text(encoding="utf-8"))
+    for problem in problems:
+        click.echo(f"::error::{problem}", err=True)
+    if problems:
+        sys.exit(1)
+    click.echo(f"exit code table matches: {len(exit_code_constants(source))} codes")
 
 
 ENV_TABLE_START = "<!-- env-table"

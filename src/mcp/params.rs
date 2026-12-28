@@ -720,6 +720,9 @@ pub(crate) struct ExportPemParams {
     /// Exclude expired certificates from the exported chain (default: false)
     #[serde(default)]
     pub(crate) exclude_expired: bool,
+    /// Replace output files that already exist (default: false, the call fails)
+    #[serde(default)]
+    pub(crate) overwrite: bool,
     /// mTLS and CA configuration
     #[serde(flatten, default)]
     pub(crate) mtls: MtlsParams,
@@ -755,6 +758,9 @@ pub(crate) struct ConvertPfxToPemParams {
     /// Output directory for PEM files (default: current directory)
     #[serde(default = "default_dot")]
     pub(crate) output_dir: String,
+    /// Replace output files that already exist (default: false, the call fails)
+    #[serde(default)]
+    pub(crate) overwrite: bool,
 }
 
 /// Parameters for the convert_pem_to_pfx tool.
@@ -771,6 +777,9 @@ pub(crate) struct ConvertPemToPfxParams {
     /// Optional CA certificate PEM file to include in the chain
     #[serde(default)]
     pub(crate) ca_path: Option<String>,
+    /// Replace output files that already exist (default: false, the call fails)
+    #[serde(default)]
+    pub(crate) overwrite: bool,
 }
 
 /// Parameters for the create_keystore tool.
@@ -787,6 +796,9 @@ pub(crate) struct CreateKeystoreParams {
     /// Alias for the key entry (default: "server")
     #[serde(default = "default_server")]
     pub(crate) alias: String,
+    /// Replace output files that already exist (default: false, the call fails)
+    #[serde(default)]
+    pub(crate) overwrite: bool,
 }
 
 /// Parameters for the create_truststore tool.
@@ -804,6 +816,9 @@ pub(crate) struct CreateTruststoreParams {
     /// guidance instead of silently producing a truststore that trusts it.
     #[serde(default)]
     pub(crate) allow_non_ca: bool,
+    /// Replace output files that already exist (default: false, the call fails)
+    #[serde(default)]
+    pub(crate) overwrite: bool,
 }
 
 /// Parameters for the create_csr tool.
@@ -848,6 +863,9 @@ pub(crate) struct CreateCsrParams {
     pub(crate) csr_output_path: String,
     /// Output path for the private key file
     pub(crate) key_output_path: String,
+    /// Replace output files that already exist (default: false, the call fails)
+    #[serde(default)]
+    pub(crate) overwrite: bool,
 }
 
 /// Parameters for the validate_csr tool.
@@ -970,6 +988,7 @@ impl ToCliArgs for ExportPemParams {
         // `pem_data` (`--export-pem=-`).
         out.value("format", Some("json"))
             .value("export-pem", Some(self.output_path.as_deref().unwrap_or("-")))
+            .flag("force", self.overwrite)
             .flag("exclude-expired", self.exclude_expired)
             .extend(&self.mtls)
             .extend(&self.http_tls);

@@ -334,7 +334,7 @@ impl<'a> ProbeOptions<'a> {
     ) -> Result<Self> {
         tls.validate()?;
         if tls.allow_legacy_tls {
-            eprintln!(
+            warnln!(
                 "Warning: --allow-legacy-tls offers deprecated TLS 1.0 and 1.1 at OpenSSL security level 0; use it to probe legacy servers only"
             );
         }

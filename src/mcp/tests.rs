@@ -795,6 +795,26 @@ fn test_every_tool_declares_title_and_open_world() {
     assert_eq!(open_world("show_tls_policy"), Some(false));
 }
 
+/// Clients ask the user before a destructive tool, so every tool that can
+/// replace a file or a secret must say so, and none of them is read only.
+#[test]
+fn test_every_tool_that_can_overwrite_is_destructive() {
+    let tools = DcertMcpServer::default().tool_router.list_all();
+    let mut checked = 0;
+    for tool in &tools {
+        let properties = tool.input_schema.get("properties").and_then(|p| p.as_object());
+        let can_overwrite =
+            properties.is_some_and(|p| p.contains_key("overwrite") || p.contains_key("confirm_overwrite"));
+        if can_overwrite || tool.name == "vault_revoke" {
+            checked += 1;
+            let annotations = tool.annotations.as_ref().expect("annotations are set");
+            assert_eq!(annotations.destructive_hint, Some(true), "{}", tool.name);
+            assert_ne!(annotations.read_only_hint, Some(true), "{}", tool.name);
+        }
+    }
+    assert!(checked >= 10, "only {checked} tools were checked");
+}
+
 #[test]
 fn test_server_default() {
     let server = DcertMcpServer::default();

@@ -67,8 +67,11 @@ def temp_file():
 
     def make(suffix: str) -> str:
         with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as handle:
-            paths.append(Path(handle.name))
-            return handle.name
+            path = Path(handle.name)
+        # Only the name: the tools refuse to replace a file that exists.
+        path.unlink()
+        paths.append(path)
+        return str(path)
 
     yield make
     for path in paths:

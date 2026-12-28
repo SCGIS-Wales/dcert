@@ -17,7 +17,7 @@ _SPEC.loader.exec_module(rc)
 
 def test_expected_assets_cover_archives_wheels_sboms_and_sums() -> None:
     names = rc.expected_assets("4.0.9")
-    assert len(names) == 4 + 8 + 3
+    assert len(names) == 5 + 10 + 3
     assert "dcert_mcp-4.0.9-py3-none-win_amd64.whl" in names
     assert "dcert-4.0.9-py3-none-manylinux_2_34_x86_64.whl" in names
     assert rc.missing_assets([*names, "dcert.rb"], "4.0.9") == []

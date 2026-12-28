@@ -130,7 +130,7 @@ def test_batch_builds_a_wheel_per_present_archive(tmp_path: Path) -> None:
         "macosx_10_15_x86_64.whl",
         "manylinux_2_34_x86_64.whl",
     ]
-    assert len(PLATFORM_MAP) == 4
+    assert len(PLATFORM_MAP) == 5
 
 
 def test_command_line_builds_the_cli_wheel(tmp_path: Path) -> None:

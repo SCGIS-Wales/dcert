@@ -919,7 +919,7 @@ pub(crate) fn read_http_response<R: Read>(stream: &mut R, read_timeout_secs: u64
     if let Some(e) = err
         && buf.is_empty()
     {
-        eprintln!("Warning: Error reading HTTP response: {e}");
+        warnln!("Warning: Error reading HTTP response: {e}");
     }
     buf
 }
@@ -1395,7 +1395,7 @@ pub fn fetch_tls_chain_openssl(opts: &TlsFetchOptions<'_>) -> Result<TlsConnecti
     if let Some(proto) = ssl_stream.ssl().selected_alpn_protocol()
         && proto == b"h2"
     {
-        eprintln!(
+        warnln!(
             "Warning: Server negotiated HTTP/2 but dcert only implements HTTP/1.1 framing. \
                  The HTTP status code may be incorrect. Use --http-protocol http1-1 to force HTTP/1.1."
         );
@@ -1469,14 +1469,14 @@ pub fn fetch_tls_chain_openssl(opts: &TlsFetchOptions<'_>) -> Result<TlsConnecti
         if write_failed {
             return Err(anyhow::anyhow!("Failed to send HTTP request: {text}"));
         }
-        eprintln!("Warning: Error reading HTTP response: {e}");
+        warnln!("Warning: Error reading HTTP response: {e}");
     }
 
     let capture = HttpResponseCapture::parse(&response_buffer, opts.body_limit);
     if response_buffer.is_empty() {
-        eprintln!("Warning: No response data received");
+        warnln!("Warning: No response data received");
     } else if capture.status == 0 {
-        eprintln!(
+        warnln!(
             "Warning: Could not parse HTTP status line: {}",
             String::from_utf8_lossy(&response_buffer[..response_buffer.len().min(100)])
         );

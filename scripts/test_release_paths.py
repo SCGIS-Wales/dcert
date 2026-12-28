@@ -7,7 +7,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
+from click.testing import CliRunner
 
 _PATH = Path(__file__).with_name("ci") / "release_paths.py"
 _SPEC = importlib.util.spec_from_file_location("release_paths", _PATH)
@@ -88,3 +90,43 @@ def test_changed_paths_from_git(tmp_path: Path) -> None:
         assert rp.changed_paths("deadbeef" * 5, "HEAD") is None
     finally:
         os.chdir(cwd)
+
+
+@pytest.mark.parametrize(
+    ("messages", "expected"),
+    [
+        (["fix: a"], "4.0.24"),
+        (["docs: a", "chore(deps): b", "no type at all"], "4.0.24"),
+        (["fix: a", "feat: b", "fix: c"], "4.1.0"),
+        (["feat(cli): b"], "4.1.0"),
+        (["feat!: b"], "5.0.0"),
+        (["fix(vault)!: b", "feat: c"], "5.0.0"),
+        (["fix: b\n\nBody.\n\nBREAKING CHANGE: the default changed"], "5.0.0"),
+        (["fix: the words BREAKING CHANGE: inside a title are no footer"], "4.0.24"),
+        (["feature: not a type"], "4.0.24"),
+        ([], "4.0.24"),
+    ],
+)
+def test_next_version(messages: list[str], expected: str) -> None:
+    assert rp.next_version("v4.0.23", rp.bump(messages)) == expected
+
+
+def test_next_version_command_reads_the_commits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.invalid")
+    git("config", "user.name", "t")
+    git("commit", "-q", "--allow-empty", "-m", "feat!: before the tag")
+    git("tag", "v4.0.23")
+    git("commit", "-q", "--allow-empty", "-m", "fix: one")
+    git("commit", "-q", "--allow-empty", "-m", "feat: two\n\nWith a body.")
+    output = tmp_path / "out"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    result = CliRunner().invoke(rp.main, ["next-version", "--since", "v4.0.23"])
+    assert result.exit_code == 0, result.output
+    assert output.read_text() == "version=4.1.0\ntag=v4.1.0\n"

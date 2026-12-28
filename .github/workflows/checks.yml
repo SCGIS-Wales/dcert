@@ -57,14 +57,16 @@ jobs:
           pip install --quiet pyyaml click
           # release_paths.py writes release=true|false; anything it cannot
           # classify counts as code.
-          if python scripts/ci/release_paths.py --before "$BASE" --after "$HEAD" --title "" | grep -q '^release=false'; then
+          if python scripts/ci/release_paths.py decide --before "$BASE" --after "$HEAD" --title "" | grep -q '^release=false'; then
             echo "Documentation only: skipping the build and test jobs."
             echo "code=false" >> "$GITHUB_OUTPUT"
           else
             echo "code=true" >> "$GITHUB_OUTPUT"
           fi
 
-  # Line coverage of the Rust tests. It reports only and has no floor yet.
+  # Line coverage of the Rust tests. The floor is about five points under the
+  # total when it was set (84.0%, December 2026): it stops a large untested
+  # change, not a small one.
   coverage:
     name: Coverage (Rust)
     needs: changes
@@ -105,6 +107,9 @@ jobs:
         run: |
           cargo llvm-cov report --summary-only | tee coverage.txt
           { echo '```'; grep -E "^(Filename|TOTAL)" coverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Coverage floor
+        run: cargo llvm-cov report --summary-only --fail-under-lines 78 > /dev/null
 
       - name: Upload the report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -317,6 +322,7 @@ jobs:
           scripts/test_dcert_wheel.py scripts/test_dcert_mcp_wheel.py scripts/test_extras_requirements.py scripts/test_openssl_upstream.py
           scripts/test_release_paths.py scripts/test_check_docs_commands.py scripts/test_release_check.py
           scripts/test_gen_trust_anchors.py scripts/test_gen_root_stores.py scripts/test_check_display_safe.py
+          scripts/test_check_capped_reads.py scripts/test_toolchain_pin.py
 
       # The embedded trust anchors (src/trust_anchors/) match their sources:
       # the Mozilla email set regenerates from the pinned NSS certdata.txt

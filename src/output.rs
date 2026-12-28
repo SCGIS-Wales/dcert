@@ -10,7 +10,7 @@ use x509_parser::prelude::FromDer;
 use crate::cert::{CertInfo, CertProcessOpts, extract_ocsp_url, parse_cert_infos_from_pem};
 use crate::cli::{CheckArgs, CipherNotation, HttpProtocol, OutputFormat, SortOrder};
 use crate::compliance::{self, ChainComplianceReport, Severity};
-use crate::convert::{CertRole, ConvertResult, write_public_file};
+use crate::convert::{CertRole, ConvertResult, OnExisting, write_public_file};
 use crate::debug::debug_log;
 use crate::debug::display_safe;
 use crate::diagnose::{Diagnosis, PlatformHint};
@@ -43,15 +43,15 @@ fn print_key_exchange(conn: &TlsConnectionInfo) {
                 KeyExchangeClass::ObsoletePq => class.label().yellow(),
                 KeyExchangeClass::Classical | KeyExchangeClass::Unknown => class.label().normal(),
             };
-            println!("  TLS key exchange: {group} ({label})");
+            outln!("  TLS key exchange: {group} ({label})");
             if let Some(replacement) = keyex::obsolete_group_replacement(group) {
-                println!(
+                outln!(
                     "    {} pre standard draft group; the server should offer {replacement}",
                     "Warning:".yellow().bold()
                 );
             }
         }
-        None => println!(
+        None => outln!(
             "  TLS key exchange: not reported by the linked {} (needs OpenSSL 3.2 or later)",
             openssl::version::version()
         ),
@@ -62,19 +62,19 @@ fn print_key_exchange(conn: &TlsConnectionInfo) {
             PqProbeStatus::NotSupported => "not supported".red(),
             PqProbeStatus::NotTestable => "not testable".yellow(),
         };
-        println!("  Post quantum key exchange (RFC 10024 hybrids): {status}");
-        println!("    {}", crate::debug::redact_key_material(&pq.detail));
+        outln!("  Post quantum key exchange (RFC 10024 hybrids): {status}");
+        outln!("    {}", crate::debug::redact_key_material(&pq.detail));
     }
 }
 
 /// CA names from the server's CertificateRequest, if it sent any.
 fn print_acceptable_cas(conn: &TlsConnectionInfo) {
     if conn.acceptable_client_cas.is_empty() {
-        println!("  The server did not list which CAs it accepts.");
+        outln!("  The server did not list which CAs it accepts.");
     } else {
-        println!("  Client certificates must be issued by one of:");
+        outln!("  Client certificates must be issued by one of:");
         for ca in &conn.acceptable_client_cas {
-            println!("    - {}", display_safe(ca));
+            outln!("    - {}", display_safe(ca));
         }
     }
 }
@@ -88,41 +88,41 @@ pub fn print_pretty(infos: &[CertInfo], debug: &PrettyDebugInfo<'_>) {
     if let Some(conn) = debug.conn
         && conn.client_auth_required
     {
-        println!();
-        println!(
+        outln!();
+        outln!(
             "{} {}",
             "[mTLS REQUIRED]".red().bold(),
             "This server requires client certificate authentication.".bold()
         );
         if !conn.tls_version.starts_with("unknown") {
-            println!(
+            outln!(
                 "  The {} handshake completed, then the server refused the connection because no client certificate was sent.",
                 conn.tls_version
             );
         }
         print_acceptable_cas(conn);
-        println!(
+        outln!(
             "  Re-run with {} or {} to authenticate.",
             "--client-cert <pem> --client-key <pem>".cyan(),
             "--pkcs12 <p12> --cert-password ...".cyan()
         );
-        println!("  The server's certificate chain is shown below for reference.");
-        println!();
+        outln!("  The server's certificate chain is shown below for reference.");
+        outln!();
     } else if let Some(conn) = debug.conn
         && conn.client_auth == ClientAuthStatus::Optional
     {
-        println!();
-        println!(
+        outln!();
+        outln!(
             "{} {}",
             "[mTLS OPTIONAL]".yellow().bold(),
             "The server asked for a client certificate but accepted the connection without one.".bold()
         );
         print_acceptable_cas(conn);
-        println!(
+        outln!(
             "  The application behind it may still require one; re-run with {} to authenticate.",
             "--client-cert <pem> --client-key <pem>".cyan()
         );
-        println!();
+        outln!();
     }
 
     if let (Some(host), Some(conn)) = (debug.hostname, debug.conn)
@@ -131,8 +131,8 @@ pub fn print_pretty(infos: &[CertInfo], debug: &PrettyDebugInfo<'_>) {
     {
         let matched = cert_matches_hostname(leaf, host);
         let status = if matched { "true".green() } else { "false".red() };
-        println!();
-        println!("{}", "Debug".bold());
+        outln!();
+        outln!("{}", "Debug".bold());
         // Show the negotiated ALPN protocol if available, otherwise the requested protocol
         let proto_display = match &conn.negotiated_protocol {
             Some(proto) => match proto.as_str() {
@@ -145,11 +145,11 @@ pub fn print_pretty(infos: &[CertInfo], debug: &PrettyDebugInfo<'_>) {
                 HttpProtocol::Http1_1 => "HTTP/1.1".to_string(),
             },
         };
-        println!("  HTTP protocol: {proto_display}");
+        outln!("  HTTP protocol: {proto_display}");
         if let Some(ref override_desc) = conn.connect_override {
-            println!("  Connection override: {}", override_desc.cyan());
+            outln!("  Connection override: {}", override_desc.cyan());
         } else if let Some(ref peer) = conn.peer_address {
-            println!("  Connected to: {peer}");
+            outln!("  Connected to: {peer}");
         }
         if conn.http_response_code > 0 {
             let code_color = match conn.http_response_code {
@@ -159,79 +159,79 @@ pub fn print_pretty(infos: &[CertInfo], debug: &PrettyDebugInfo<'_>) {
                 500..=599 => conn.http_response_code.to_string().red().bold(),
                 _ => conn.http_response_code.to_string().normal(),
             };
-            println!("  HTTP response code: {code_color}");
+            outln!("  HTTP response code: {code_color}");
         } else {
-            println!("  HTTP response code: not available");
+            outln!("  HTTP response code: not available");
         }
-        println!("  Hostname matches certificate SANs/CN: {status}");
-        println!("  TLS version used: {}", conn.tls_version);
+        outln!("  Hostname matches certificate SANs/CN: {status}");
+        outln!("  TLS version used: {}", conn.tls_version);
         let label = match conn.tls_cipher.notation {
             CipherNotation::Iana => " (IANA)",
             CipherNotation::Openssl => " (OpenSSL)",
             CipherNotation::All => "",
         };
-        println!("  TLS ciphersuite agreed{label}: {}", conn.tls_cipher.display());
+        outln!("  TLS ciphersuite agreed{label}: {}", conn.tls_cipher.display());
         print_key_exchange(conn);
-        println!("  Client certificate (mTLS): {}", conn.client_auth.label());
+        outln!("  Client certificate (mTLS): {}", conn.client_auth.label());
         let ct_str = if leaf.ct_present { "true".green() } else { "false".red() };
-        println!("  Certificate transparency: {ct_str}");
+        outln!("  Certificate transparency: {ct_str}");
 
         // Verification result
         if conn.verification_disabled {
-            println!(
+            outln!(
                 "  Chain verification: {}",
                 "DISABLED (--no-verify; result not trustworthy)".yellow().bold()
             );
             for detail in &conn.chain_validation_errors {
-                println!("    {}", detail.yellow());
+                outln!("    {}", detail.yellow());
             }
         } else if let Some(ref err) = conn.verify_result {
-            println!("  Chain verification: {}", err.red());
+            outln!("  Chain verification: {}", err.red());
             for detail in &conn.chain_validation_errors {
-                println!("    {}", detail.red());
+                outln!("    {}", detail.red());
             }
         } else {
-            println!("  Chain verification: {}", "ok".green());
+            outln!("  Chain verification: {}", "ok".green());
         }
 
-        println!();
-        println!("  Network latency (DNS resolution):      {} ms", conn.dns_latency);
-        println!("  Network latency (layer 4/TCP connect): {} ms", conn.l4_latency);
-        println!("  Network latency (layer 7/TLS+HTTP):    {} ms", conn.l7_latency);
-        println!();
-        println!(
+        outln!();
+        outln!("  Network latency (DNS resolution):      {} ms", conn.dns_latency);
+        outln!("  Network latency (layer 4/TCP connect): {} ms", conn.l4_latency);
+        outln!("  Network latency (layer 7/TLS+HTTP):    {} ms", conn.l7_latency);
+        outln!();
+        outln!(
             "Note: DNS, Layer 4, and Layer 7 latencies are measured separately and should not be summed. \
 DNS covers name resolution only; Layer 4 covers DNS + TCP connection; \
 Layer 7 covers TLS handshake, sending the HTTP request, and reading the \
 HTTP status line (not the full response body)."
         );
-        println!();
+        outln!();
     }
     for info in infos {
-        println!("{}", "Certificate".bold());
-        println!("  Index        : {}", info.index);
+        outln!("{}", "Certificate".bold());
+        outln!("  Index        : {}", info.index);
         if let Some(cn) = &info.common_name {
-            println!("  Common Name  : {}", display_safe(cn));
+            outln!("  Common Name  : {}", display_safe(cn));
         }
-        println!("  Subject      : {}", display_safe(&info.subject));
-        println!("  Issuer       : {}", display_safe(&info.issuer));
-        println!("  Serial       : {}", info.serial_number);
-        println!("  Not Before   : {}", info.not_before);
-        println!("  Not After    : {}", info.not_after);
+        outln!("  Subject      : {}", display_safe(&info.subject));
+        outln!("  Issuer       : {}", display_safe(&info.issuer));
+        outln!("  Serial       : {}", info.serial_number);
+        outln!("  Not Before   : {}", info.not_before);
+        outln!("  Not After    : {}", info.not_after);
 
         if !info.subject_alternative_names.is_empty() {
-            println!("  SANs         :");
+            outln!("  SANs         :");
             for san in &info.subject_alternative_names {
-                println!("    - {}", display_safe(san));
+                outln!("    - {}", display_safe(san));
             }
         }
 
         if let Some(ref fp) = info.sha256_fingerprint {
-            println!("  SHA-256      : {fp}");
+            outln!("  SHA-256      : {fp}");
         }
 
         if let Some(ref alg) = info.signature_algorithm {
-            println!("  Sig Algorithm: {alg}");
+            outln!("  Sig Algorithm: {alg}");
         }
 
         if let Some(ref alg) = info.public_key_algorithm {
@@ -239,15 +239,15 @@ HTTP status line (not the full response body)."
                 .public_key_size_bits
                 .map(|s| format!(" ({s} bits)"))
                 .unwrap_or_default();
-            println!("  Public Key   : {alg}{size_str}");
+            outln!("  Public Key   : {alg}{size_str}");
         }
 
         if let Some(ref ku) = info.key_usage {
-            println!("  Key Usage    : {}", ku.join(", "));
+            outln!("  Key Usage    : {}", ku.join(", "));
         }
 
         if let Some(ref eku) = info.extended_key_usage {
-            println!("  Ext Key Usage: {}", eku.join(", "));
+            outln!("  Ext Key Usage: {}", eku.join(", "));
         }
 
         if let Some(ref bc) = info.basic_constraints {
@@ -256,13 +256,13 @@ HTTP status line (not the full response body)."
                 .path_len_constraint
                 .map(|p| format!(", pathLen={p}"))
                 .unwrap_or_default();
-            println!("  Basic Constr : CA={ca_str}{path_str}");
+            outln!("  Basic Constr : CA={ca_str}{path_str}");
         }
 
         if let Some(ref aia) = info.authority_info_access {
-            println!("  Auth Info    :");
+            outln!("  Auth Info    :");
             for entry in aia {
-                println!("    - {}", display_safe(entry));
+                outln!("    - {}", display_safe(entry));
             }
         }
 
@@ -273,7 +273,7 @@ HTTP status line (not the full response body)."
                 r if r.starts_with("error") => rev.red(),
                 _ => rev.yellow(),
             };
-            println!("  Revocation   : {colored_status}");
+            outln!("  Revocation   : {colored_status}");
         }
 
         let status = if info.is_expired {
@@ -281,8 +281,8 @@ HTTP status line (not the full response body)."
         } else {
             "valid".green()
         };
-        println!("  Status       : {status}");
-        println!();
+        outln!("  Status       : {status}");
+        outln!();
     }
 }
 
@@ -300,25 +300,25 @@ pub fn print_root_trust_pretty(trust: &RootTrustInfo) {
         RootTrustClass::Unknown => "Unknown".normal(),
     };
 
-    println!("{}", "Root CA trust".bold());
-    println!("  Classification : {colored_label}");
+    outln!("{}", "Root CA trust".bold());
+    outln!("  Classification : {colored_label}");
     if let Some(ref subject) = trust.trust_anchor_subject {
         let in_chain = if trust.anchor_present_in_chain {
             " (present in chain)"
         } else {
             " (resolved from trust store)"
         };
-        println!("  Trust anchor   : {}{}", display_safe(subject), in_chain.dimmed());
+        outln!("  Trust anchor   : {}{}", display_safe(subject), in_chain.dimmed());
     }
     if let Some(ref fp) = trust.trust_anchor_sha256 {
-        println!("  Anchor SHA-256 : {fp}");
+        outln!("  Anchor SHA-256 : {fp}");
     }
     if let Some(program) = trust.trust_program {
         let operator = trust.operator.map(|o| format!(" ({o})")).unwrap_or_default();
-        println!("  Trust program  : {program}{}", operator.dimmed());
+        outln!("  Trust program  : {program}{}", operator.dimmed());
     }
     if let Some(ref stores) = trust.root_stores {
-        println!(
+        outln!(
             "  Root stores    : {}",
             if stores.is_empty() {
                 "none for this certificate".to_string()
@@ -328,19 +328,19 @@ pub fn print_root_trust_pretty(trust: &RootTrustInfo) {
         );
     }
     if let Some(ref hint) = trust.service_hint {
-        println!("  {} {hint}", "Service:".cyan().bold());
+        outln!("  {} {hint}", "Service:".cyan().bold());
     }
     for note in trust.store_notes.iter().flatten() {
-        println!("  {} {note}", "Store limit:".yellow().bold());
+        outln!("  {} {note}", "Store limit:".yellow().bold());
     }
     if trust.preproduction == Some(true) {
-        println!("  Preproduction  : {}", "yes (test root)".yellow());
+        outln!("  Preproduction  : {}", "yes (test root)".yellow());
     }
     if let Some(ref note) = trust.purpose_note {
-        println!("  {} {note}", "Purpose:".yellow().bold());
+        outln!("  {} {note}", "Purpose:".yellow().bold());
     }
     if trust.chain_completed_via_aia {
-        println!("  Chain completed via AIA: {}", "yes".cyan());
+        outln!("  Chain completed via AIA: {}", "yes".cyan());
     }
     if let Some(reachable) = trust.private_backend_reachable {
         let r = if reachable {
@@ -348,13 +348,13 @@ pub fn print_root_trust_pretty(trust: &RootTrustInfo) {
         } else {
             "unreachable".red()
         };
-        println!("  Private CA backend: {r}");
+        outln!("  Private CA backend: {r}");
     }
     if let Some(ref detail) = trust.detail {
-        println!("  {}", detail.dimmed());
+        outln!("  {}", detail.dimmed());
     }
-    println!("  Public root source: {}", trust.source.dimmed());
-    println!();
+    outln!("  Public root source: {}", trust.source.dimmed());
+    outln!();
 }
 
 pub fn cert_matches_hostname(cert: &CertInfo, host: &str) -> bool {
@@ -457,6 +457,16 @@ pub struct StructuredOutput {
     pub pem_data: Option<String>,
 }
 
+/// The JSON schema of `dcert check --format json`, a checked-in file.
+/// `tests/output_schema.rs` holds real output against it.
+pub fn check_schema() -> serde_json::Value {
+    serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/kb/check.schema.json"
+    )))
+    .unwrap_or_default()
+}
+
 impl From<&TargetResult> for StructuredOutput {
     fn from(result: &TargetResult) -> Self {
         Self {
@@ -535,7 +545,7 @@ pub fn process_target(
     let proxy_config = &probe_opts.proxy;
     let identity = probe_opts.identity;
     if let Some(profile) = args.tls.tls_profile {
-        eprintln!(
+        warnln!(
             "Note: --tls-profile {profile:?} offers groups {} (ML-KEM hybrids need OpenSSL 3.5+; linked: {})",
             probe_opts.settings.groups.as_deref().unwrap_or("default"),
             openssl::version::version()
@@ -681,10 +691,15 @@ pub fn process_target(
 
     // Run compliance checks if requested
     let compliance_report = if compliance_mode {
-        Some(compliance::check_chain_compliance_in(
-            &infos,
-            compliance::ChainScope::from_trust(root_trust.as_ref()),
-        ))
+        // Judged from the chain as presented: `infos` may be sorted or
+        // filtered by now, and `--no-trust-check` leaves no trust verdict.
+        let scope = match compliance::ChainScope::from_trust(root_trust.as_ref()) {
+            compliance::ChainScope::Unknown => chain_ders.last().map_or(compliance::ChainScope::Unknown, |top| {
+                compliance::ChainScope::from_top(top, public_roots.is_public_root_der(top))
+            }),
+            known => known,
+        };
+        Some(compliance::check_chain_compliance_in(&infos, scope))
     } else {
         None
     };
@@ -738,7 +753,7 @@ pub fn check_expiry_warnings(infos: &[CertInfo], warn_days: u64) -> i32 {
     for info in infos {
         if let Ok(not_after) = OffsetDateTime::parse(&info.not_after, &Rfc3339) {
             if info.is_expired {
-                eprintln!(
+                warnln!(
                     "{} Certificate {} ({}) is EXPIRED (expired {})",
                     "WARNING:".yellow().bold(),
                     info.index,
@@ -748,7 +763,7 @@ pub fn check_expiry_warnings(infos: &[CertInfo], warn_days: u64) -> i32 {
                 has_warning = true;
             } else if not_after <= threshold {
                 let days_left = (not_after - now).whole_days();
-                eprintln!(
+                warnln!(
                     "{} Certificate {} ({}) expires in {} days ({})",
                     "WARNING:".yellow().bold(),
                     info.index,
@@ -766,10 +781,10 @@ pub fn check_expiry_warnings(infos: &[CertInfo], warn_days: u64) -> i32 {
 
 /// Print diff between two sets of certificate infos.
 pub fn print_diff(target_a: &str, infos_a: &[CertInfo], target_b: &str, infos_b: &[CertInfo]) {
-    println!("{}", "Certificate Diff".bold());
-    println!("  A: {target_a}");
-    println!("  B: {target_b}");
-    println!();
+    outln!("{}", "Certificate Diff".bold());
+    outln!("  A: {target_a}");
+    outln!("  B: {target_b}");
+    outln!();
 
     let max_len = infos_a.len().max(infos_b.len());
     for i in 0..max_len {
@@ -778,7 +793,7 @@ pub fn print_diff(target_a: &str, infos_a: &[CertInfo], target_b: &str, infos_b:
 
         match (a, b) {
             (Some(ca), Some(cb)) => {
-                println!("{}", format!("Certificate [{i}]").bold());
+                outln!("{}", format!("Certificate [{i}]").bold());
                 diff_field("Subject", &ca.subject, &cb.subject);
                 diff_field("Issuer", &ca.issuer, &cb.issuer);
                 diff_field(
@@ -796,10 +811,10 @@ pub fn print_diff(target_a: &str, infos_a: &[CertInfo], target_b: &str, infos_b:
                 let sans_a = ca.subject_alternative_names.join(", ");
                 let sans_b = cb.subject_alternative_names.join(", ");
                 diff_field("SANs", &sans_a, &sans_b);
-                println!();
+                outln!();
             }
             (Some(ca), None) => {
-                println!(
+                outln!(
                     "{} Only in A: index={} subject={}",
                     "-".red(),
                     ca.index,
@@ -807,7 +822,7 @@ pub fn print_diff(target_a: &str, infos_a: &[CertInfo], target_b: &str, infos_b:
                 );
             }
             (None, Some(cb)) => {
-                println!(
+                outln!(
                     "{} Only in B: index={} subject={}",
                     "+".green(),
                     cb.index,
@@ -822,9 +837,9 @@ pub fn print_diff(target_a: &str, infos_a: &[CertInfo], target_b: &str, infos_b:
 pub fn diff_field(name: &str, a: &str, b: &str) {
     let (a, b) = (display_safe(a), display_safe(b));
     if a == b {
-        println!("  {name:<14}: {a}");
+        outln!("  {name:<14}: {a}");
     } else {
-        println!("  {:<14}: {} → {}", name, a.to_string().red(), b.to_string().green());
+        outln!("  {:<14}: {} → {}", name, a.to_string().red(), b.to_string().green());
     }
 }
 
@@ -860,14 +875,19 @@ pub fn export_pem_text(pem_data: &str, exclude_expired: bool) -> Result<Option<S
 /// Export PEM chain to a file, optionally excluding expired certs.
 ///
 /// The confirmation goes to stderr so it never corrupts JSON or YAML on stdout.
-pub fn export_pem_chain(pem_data: &str, export_path: &str, exclude_expired: bool) -> Result<()> {
+pub fn export_pem_chain(
+    pem_data: &str,
+    export_path: &str,
+    exclude_expired: bool,
+    on_existing: OnExisting,
+) -> Result<()> {
     let Some(export_data) = export_pem_text(pem_data, exclude_expired)? else {
-        eprintln!("Warning: All certificates were expired. No certificates exported to {export_path}");
+        warnln!("Warning: All certificates were expired. No certificates exported to {export_path}");
         return Ok(());
     };
-    write_public_file(export_path, export_data.as_bytes())
+    write_public_file(export_path, export_data.as_bytes(), on_existing)
         .with_context(|| format!("Failed to write PEM file: {export_path}"))?;
-    eprintln!("PEM chain exported to {export_path}");
+    warnln!("PEM chain exported to {export_path}");
     Ok(())
 }
 
@@ -876,8 +896,8 @@ pub fn export_pem_chain(pem_data: &str, export_path: &str, exclude_expired: bool
 /// three formats cannot drift apart.
 pub fn print_structured<T: serde::Serialize>(format: OutputFormat, value: &T, pretty: impl FnOnce()) -> Result<()> {
     match format {
-        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(value)?),
-        OutputFormat::Yaml => println!("{}", serde_norway::to_string(value)?),
+        OutputFormat::Json => outln!("{}", serde_json::to_string_pretty(value)?),
+        OutputFormat::Yaml => outln!("{}", serde_norway::to_string(value)?),
         OutputFormat::Pretty => pretty(),
     }
     Ok(())
@@ -891,7 +911,7 @@ pub fn print_findings(findings: &[compliance::Finding], indent: &str) {
             Severity::Warning => "WARN ".yellow(),
             Severity::Info => "INFO ".cyan(),
         };
-        println!(
+        outln!(
             "{indent}{badge} [{}] {}",
             finding.category,
             display_safe(&finding.message)
@@ -907,7 +927,7 @@ pub fn output_results(
     multi_target: bool,
 ) -> Result<()> {
     if multi_target {
-        println!("{}", format!("--- {} ---", result.target).bold().cyan());
+        outln!("{}", format!("--- {} ---", result.target).bold().cyan());
     }
 
     let hostname = if result.target.starts_with("https://") {
@@ -937,14 +957,12 @@ pub fn output_results(
             print_compliance_pretty(report);
         }
 
-        let _ = render_diagnosis(
-            &mut std::io::stdout().lock(),
-            &result.platforms,
-            &result.diagnosis,
-            &result.context,
+        out!(
+            "{}",
+            diagnosis_text(&result.platforms, &result.diagnosis, &result.context)
         );
         if let Some(pem) = &result.pem_export {
-            print!("{pem}");
+            out!("{pem}");
         }
     })
 }
@@ -966,6 +984,14 @@ pub fn render_diagnosis(
         write_context(w, context)?;
     }
     Ok(())
+}
+
+/// [`render_diagnosis`] as text.
+pub fn diagnosis_text(platforms: &[PlatformHint], findings: &[Diagnosis], context: &[crate::kbref::Note]) -> String {
+    let mut text = Vec::new();
+    // Writing to memory does not fail.
+    let _ = render_diagnosis(&mut text, platforms, findings, context);
+    String::from_utf8_lossy(&text).into_owned()
 }
 
 /// Render diagnostics findings for humans. The first finding is the primary
@@ -1094,7 +1120,7 @@ pub fn render_convert_result(result: &ConvertResult, format: OutputFormat) -> Re
 }
 
 fn print_convert_result_pretty(result: &ConvertResult) {
-    println!(
+    outln!(
         "{} → {}",
         result.input_format.bold(),
         result.output_format.bold().green()
@@ -1103,8 +1129,8 @@ fn print_convert_result_pretty(result: &ConvertResult) {
     // Pre-flight table: cert roles. Only relevant for keystore/truststore
     // operations; pfx-to-pem and pem-to-pfx leave `cert_roles` empty.
     if !result.cert_roles.is_empty() {
-        println!();
-        println!("Certificates ({}):", result.cert_roles.len());
+        outln!();
+        outln!("Certificates ({}):", result.cert_roles.len());
         for s in &result.cert_roles {
             let label = match s.role {
                 CertRole::RootCa => format!("[{}]", s.role.label()).green().bold(),
@@ -1121,7 +1147,7 @@ fn print_convert_result_pretty(result: &ConvertResult) {
             } else {
                 &s.fingerprint_sha256
             };
-            println!(
+            outln!(
                 "  {:<14} {:<46} {:<22} fp:{}..",
                 label,
                 display_safe(&s.subject),
@@ -1132,63 +1158,63 @@ fn print_convert_result_pretty(result: &ConvertResult) {
     }
 
     if !result.warnings.is_empty() {
-        println!();
-        println!("{}", "Warnings:".yellow().bold());
+        outln!();
+        outln!("{}", "Warnings:".yellow().bold());
         for w in &result.warnings {
-            println!("  {} {}", "•".yellow(), w);
+            outln!("  {} {}", "•".yellow(), w);
         }
     }
 
     if let Some(ref subj) = result.cert_subject {
-        println!();
-        println!("Identity subject : {}", display_safe(subj));
+        outln!();
+        outln!("Identity subject : {}", display_safe(subj));
     }
     if let Some(ref kt) = result.key_type {
-        println!("Key type         : {kt}");
+        outln!("Key type         : {kt}");
     }
     if result.ca_certs_count > 0 {
-        println!("CA certs in chain: {}", result.ca_certs_count);
+        outln!("CA certs in chain: {}", result.ca_certs_count);
     }
 
-    println!();
+    outln!();
     let plural = if result.output_files.len() == 1 {
         "file"
     } else {
         "files"
     };
-    println!("Wrote {} {}:", result.output_files.len(), plural);
+    outln!("Wrote {} {}:", result.output_files.len(), plural);
     for f in &result.output_files {
-        println!("  {} {}", "→".green(), f);
+        outln!("  {} {}", "→".green(), f);
     }
 }
 
 /// Print compliance report in pretty format.
 pub fn print_compliance_pretty(report: &ChainComplianceReport) {
-    println!("{}", "=== Compliance Report ===".bold());
-    println!();
+    outln!("{}", "=== Compliance Report ===".bold());
+    outln!();
 
     for cert_report in &report.certificates {
         let cn_display = cert_report.common_name.as_deref().unwrap_or(&cert_report.subject);
-        println!("{} [{}] {}", "Certificate".bold(), cert_report.index, cn_display);
+        outln!("{} [{}] {}", "Certificate".bold(), cert_report.index, cn_display);
 
-        println!("{}", "  Compliance Findings:".bold());
+        outln!("{}", "  Compliance Findings:".bold());
         print_findings(&cert_report.findings, "    ");
 
         if cert_report.compliant {
-            println!("  {}", "Status: COMPLIANT".green().bold());
+            outln!("  {}", "Status: COMPLIANT".green().bold());
         } else {
-            println!("  {}", "Status: NON-COMPLIANT".red().bold());
+            outln!("  {}", "Status: NON-COMPLIANT".red().bold());
         }
-        println!();
+        outln!();
     }
 
     // Overall chain result
     if report.chain_compliant {
-        println!("{}", "Overall Chain: COMPLIANT".green().bold());
+        outln!("{}", "Overall Chain: COMPLIANT".green().bold());
     } else {
-        println!("{}", "Overall Chain: NON-COMPLIANT".red().bold());
+        outln!("{}", "Overall Chain: NON-COMPLIANT".red().bold());
     }
-    println!();
+    outln!();
 }
 
 #[cfg(test)]

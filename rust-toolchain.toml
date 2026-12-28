@@ -1,7 +1,8 @@
 # Pin the toolchain to a recent stable for reproducible builds across all
 # platforms (Linux, macOS, Windows). The crate's MSRV support floor remains
-# `rust-version = "1.91"` in Cargo.toml; this pin is what we build/ship with.
+# `rust-version = "1.91"` in Cargo.toml; this pin is what we build/ship with. The daily
+# audit fails when it is more than one stable release behind.
 [toolchain]
-channel = "1.99.1"
+channel = "1.101.0"
 components = ["rustfmt", "clippy"]
 targets = ["x86_64-pc-windows-msvc"]

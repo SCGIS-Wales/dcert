@@ -10,6 +10,63 @@ nothing (documentation, plans) do not cut a release and wait under
 
 ## Unreleased
 
+### Breaking
+
+- Commands that write files (`csr create`, `convert`, `vault issue`, `vault sign`,
+  `vault list --export`, `check --export-pem`) no longer replace an existing file. Pass
+  `--force` to replace it. The MCP tools have an `overwrite` parameter.
+- `vault store`, and `vault issue` or `vault sign` with `--store-path`, need `--yes` to
+  replace a secret when there is no terminal; `vault renew` and `vault revoke` need `--yes`
+  whenever there is no terminal. The MCP tools have a `confirm_overwrite` parameter
+  (`vault_revoke` needs nothing new).
+- A single word is no longer taken as a host: `dcert myhost` is now `dcert check myhost`. A
+  mistyped command is reported and never probed.
+- `check --watch` with `--format json` prints one document on one line for each pass, and
+  separates YAML passes with `---`. Banners go to stderr. The exit code is that of the last
+  pass, so an interrupted watch over an expired certificate ends with 4.
+
+### Added
+
+- `check --jobs N` and `diagnose --jobs N` probe up to 16 targets at the same time (default 4).
+  Results and messages keep the order of the targets.
+- `dcert completions <shell>` and `dcert man [command]`. The Homebrew formula installs both.
+- `--color auto|always|never` and `-q`, `--quiet`, for every command. Colour is decided for
+  stdout and stderr on their own, and `TERM=dumb` is honoured.
+- `check --schema` prints the JSON schema of the output.
+- `--format` for `vault store` and `vault revoke`. Every `vault` command now prints exactly one
+  JSON or YAML document on stdout.
+- `DCERT_VAULT_PKI_MOUNT` sets the default PKI mount.
+- Linux aarch64: a release archive, wheels, the Homebrew formula and the Docker image.
+
+### Changed
+
+- The Homebrew formula declares its dependency on `openssl@3`.
+- `vault --auth-method` is checked when the command line is read.
+- The next version follows the commit title: breaking, `feat`, or anything else.
+- The command reference moved from the README to `docs/commands/`.
+
+### Fixed
+
+- `vault renew` without a terminal issued a certificate and only then failed to store it. It
+  now settles every question before it issues.
+- Output files are written to a temporary file and moved into place, so a failed or
+  interrupted run leaves the old file whole. `csr create` checks both paths and the
+  passphrase before it generates a key.
+- A closed pipe (`dcert ... | head`) no longer ends in a panic.
+- Errors show the whole chain of causes in pretty output, as in JSON.
+- A missing `.pem` file is reported as missing, not looked up as a host name.
+- The compliance report no longer depends on `--sort-expiry` or `--expired-only` when the
+  trust check is off.
+- MCP tools that can overwrite declare themselves destructive.
+
+### Security
+
+- Every file dcert reads has the 10 MiB limit, including PFX files, keys, CA bundles and the
+  Vault token file.
+- On Windows a private key file is restricted to the current user before the key is written,
+  `icacls` is started by its full path, and entries for SYSTEM and Administrators that a new
+  file can carry are removed.
+
 ## 4.0.23 (2026-12-23)
 
 ### Changed
